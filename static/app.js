@@ -72,6 +72,7 @@ const state = {
   mcs: 26, ms: 2, payload: null, step: 1,
   selectedCluster: null, hover: null, busy: false,
   requestSeq: 0, view: null, hitGrid: null, startedAt: 0,
+  zoom: { k: 1, tx: 0, ty: 0 },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -339,6 +340,9 @@ function render() {
     + `HDBSCAN ${p.timing.fit_seconds}s`;
 
   canvas.classList.toggle('static', meta.n === 3 || meta.n === 4);
+  canvas.style.cursor = (meta.n === 3 || meta.n === 4)
+    ? 'default'
+    : state.zoom.k > 1.001 ? 'grab' : 'default';
   if (meta.n === 3) drawDendrogram();
   else if (meta.n === 4) drawCondensed();
   else drawScatter(meta.n);
@@ -355,18 +359,58 @@ function scatterGeometry(W, H) {
   return { ox, oy, side };
 }
 
+/* ---- 缩放与平移（只作用于散点图：第 1/2/5/6 步） ---- */
+
+function resetZoom() { state.zoom = { k: 1, tx: 0, ty: 0 }; }
+
+// 限制平移范围，保证画布上始终还能看到一部分内容，不会"划丢了"
+function clampZoom() {
+  const z = state.zoom;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  if (z.k <= 1.001) { z.k = 1; z.tx = 0; z.ty = 0; return; }
+  const geo = scatterGeometry(W, H);
+  const pad = 40;
+  const x0 = geo.ox * z.k, x1 = (geo.ox + geo.side) * z.k;
+  const y0 = geo.oy * z.k, y1 = (geo.oy + geo.side) * z.k;
+  z.tx = Math.min(W - pad - x0, Math.max(pad - x1, z.tx));
+  z.ty = Math.min(H - pad - y0, Math.max(pad - y1, z.ty));
+}
+
+let zoomFrame = 0;
+function scheduleRender() {
+  if (zoomFrame) return;
+  zoomFrame = requestAnimationFrame(() => { zoomFrame = 0; render(); });
+}
+
+// 以鼠标位置为不动点缩放：滚轮下滚放大、上滚缩小
+function zoomAt(mx, my, deltaY) {
+  const z = state.zoom;
+  const next = Math.min(40, Math.max(1, z.k * Math.exp(-deltaY * 0.0016)));
+  if (Math.abs(next - z.k) < 1e-4) return;
+  const bx = (mx - z.tx) / z.k;
+  const by = (my - z.ty) / z.k;
+  z.k = next;
+  z.tx = mx - bx * next;
+  z.ty = my - by * next;
+  clampZoom();
+  scheduleRender();
+}
+
 function drawScatter(step) {
   const p = state.payload;
   const { W, H } = beginCanvas();
   const geo = scatterGeometry(W, H);
-  const toX = (nx) => geo.ox + nx * geo.side;
-  const toY = (ny) => geo.oy + ny * geo.side;
-  state.view = { geo, toX, toY };
+  const zoom = state.zoom;
+  const toX = (nx) => (geo.ox + nx * geo.side) * zoom.k + zoom.tx;
+  const toY = (ny) => (geo.oy + ny * geo.side) * zoom.k + zoom.ty;
+  state.view = { geo, toX, toY, k: zoom.k };
 
   const points = p.points;
   const labels = p.labels;
   const n = points.length;
   const dimOthers = state.selectedCluster !== null && step === 5;
+  const margin = 6;
+  const visible = (x, y) => x >= -margin && x <= W + margin && y >= -margin && y <= H + margin;
 
   // 按颜色分组，避免每个点都切一次 fillStyle
   const groups = new Map();
@@ -378,16 +422,21 @@ function drawScatter(step) {
   }
 
   const dot = n > 12000 ? 1.6 : n > 3000 ? 2.2 : 3.2;
+  // 放大后点适当变大（最多 1.8 倍），否则散开后每个点只剩一两个像素，看不出簇内密度
+  const dotScale = Math.min(1.8, 1 + Math.log2(Math.max(1, zoom.k)) * 0.28);
   // 先画边再画点，避免密集簇内部的边把点盖住
-  if (step === 2) drawEdges(p, geo, toX, toY);
+  if (step === 2) drawEdges(p, geo, toX, toY, { W, H });
   for (const [key, bucket] of groups) {
     ctx.beginPath();
     if (key === 'core') {
       // 第 1 步：半径正比于核心距离，稠密处小、稀疏处大
       for (const i of bucket) {
+        const cx = toX(points[i][0]), cy = toY(points[i][1]);
+        if (!visible(cx, cy)) continue;
+        // 半径不随缩放变化：它表示的是核心距离的相对大小，跟着放大只会糊成一团
         const r = Math.max(1, Math.min(9, 1.2 + p.core_display[i] * geo.side * 0.55));
-        ctx.moveTo(toX(points[i][0]) + r, toY(points[i][1]));
-        ctx.arc(toX(points[i][0]), toY(points[i][1]), r, 0, 6.2832);
+        ctx.moveTo(cx + r, cy);
+        ctx.arc(cx, cy, r, 0, 6.2832);
       }
       ctx.fillStyle = 'rgba(120,132,158,0.42)';
       ctx.fill();
@@ -396,40 +445,67 @@ function drawScatter(step) {
     const isNoise = key < 0;
     ctx.fillStyle = isNoise ? 'rgba(184,191,205,0.55)' : colorOf(key);
     if (dimOthers && state.selectedCluster !== key) ctx.globalAlpha = 0.13;
-    const size = isNoise ? dot * 0.9 : dot;
+    const size = (isNoise ? dot * 0.9 : dot) * dotScale;
     for (const i of bucket) {
-      ctx.fillRect(toX(points[i][0]) - size / 2, toY(points[i][1]) - size / 2, size, size);
+      const cx = toX(points[i][0]), cy = toY(points[i][1]);
+      if (!visible(cx, cy)) continue;
+      ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
     }
     ctx.globalAlpha = 1;
   }
 
-  if (step === 1) drawCoreExamples(p, geo, toX, toY);
+  if (step === 1) drawCoreExamples(p, geo, toX, toY, zoom.k);
   if (step === 5) drawOutlierMarks(p, geo, toX, toY);
+  drawZoomHud(W, zoom.k);
   buildHitGrid(p, toX, toY);
 }
 
-function drawCoreExamples(p, geo, toX, toY) {
+// 右上角的缩放状态：滚轮缩放、拖动平移、双击复位
+function drawZoomHud(W, k) {
+  const text = k > 1.001
+    ? `缩放 ×${k.toFixed(1)} · 拖动平移 · 双击复位`
+    : '滚轮缩放看簇内结构';
+  ctx.font = '10.5px ui-monospace, monospace';
+  const width = ctx.measureText(text).width;
+  ctx.fillStyle = 'rgba(255,255,255,0.86)';
+  ctx.fillRect(W - width - 24, 4, width + 16, 18);
+  ctx.fillStyle = k > 1.001 ? '#2f3a52' : '#8b96ab';
+  ctx.textAlign = 'right';
+  ctx.fillText(text, W - 16, 17);
+  ctx.textAlign = 'left';
+}
+
+function drawCoreExamples(p, geo, toX, toY, zoomK = 1) {
   const core = p.core_display;
   const points = p.points;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
   const order = Array.from(core.keys()).sort((a, b) => core[a] - core[b]);
+  // 放大后只从"当前画面里"的点挑示例，否则圆心跑到画面外，只剩一段孤零零的圆弧
+  const inView = order.filter((i) => {
+    const x = toX(points[i][0]), y = toY(points[i][1]);
+    return x > 12 && x < W - 12 && y > 12 && y < H - 12;
+  });
+  const pool = inView.length >= 6 ? inView : order;
   // 从三个分位点各取一个，但要求彼此在图上分得开，
-  // 否则三个圆会叠在同一团点上，看着像画错了。
+  // 否则三个圆会叠在同一团点上，看着像画错了。间距按屏幕比例算，缩放后依然成立。
+  const gap = 0.16 / Math.max(1, zoomK);
   const picked = [];
   for (const q of [0.95, 0.62, 0.3]) {
-    const start = Math.floor(q * (order.length - 1));
+    const start = Math.floor(q * (pool.length - 1));
     let chosen = null;
-    for (let step = 0; step < order.length && chosen === null; step += 1) {
-      const index = order[(start + step) % order.length];
+    for (let step = 0; step < pool.length && chosen === null; step += 1) {
+      const index = pool[(start + step) % pool.length];
       const farEnough = picked.every((other) => Math.hypot(
-        points[index][0] - points[other][0], points[index][1] - points[other][1]) > 0.16);
+        points[index][0] - points[other][0], points[index][1] - points[other][1]) > gap);
       if (farEnough) chosen = index;
     }
-    picked.push(chosen === null ? order[start] : chosen);
+    picked.push(chosen === null ? pool[start] : chosen);
   }
   const palette = ['#c92a2a', '#e8590c', '#37b24d'];
   const reference = core[picked[0]];
   // UMAP 把点摊得很开，核心距离按真实比例画出来只有几个像素。
-  // 这里对所有圆统一放大同一个倍数（相对大小仍然真实），并在画布上标明倍数与真实数值。
+  // 这里对所有圆统一放大同一个倍数（相对大小仍然真实）；半径不随缩放走，
+  // 否则放大 4 倍后最大的那个圆会撑满整屏，边缘也看不清。
   const factor = (0.19 * geo.side) / Math.max(reference, 1e-9);
   picked.forEach((index, k) => {
     const cx = toX(p.points[index][0]);
@@ -448,30 +524,35 @@ function drawCoreExamples(p, geo, toX, toY) {
     ctx.fill();
     ctx.font = '11px ui-monospace, monospace';
     const text = `核心距离 ${fmt(p.core[index])}`;
-    const tx = Math.min(cx + r * 0.62, geo.ox + geo.side - 108);
-    const ty = Math.max(geo.oy + 12, cy - r * 0.55);
+    const tx = Math.min(Math.max(cx + r * 0.62, 10), W - 118);
+    const ty = Math.max(18, Math.min(cy - r * 0.55, H - 12));
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(255,255,255,0.92)';
     ctx.strokeText(text, tx, ty);
     ctx.fillStyle = palette[k];
     ctx.fillText(text, tx, ty);
   });
-  // 放大倍数说明放在右上角，避开左下角的图例
+  // 说明放左上角，右上角留给缩放提示
   ctx.font = '11px ui-monospace, monospace';
   const note = '圆半径按同一倍数放大以便观察，标注是真实核心距离';
-  const noteWidth = ctx.measureText(note).width;
-  const nx = geo.ox + geo.side - noteWidth - 10;
   ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  ctx.fillRect(nx - 6, geo.oy + 6, noteWidth + 12, 18);
+  ctx.fillRect(6, 4, ctx.measureText(note).width + 14, 18);
   ctx.fillStyle = '#6b7488';
-  ctx.fillText(note, nx, geo.oy + 19);
+  ctx.fillText(note, 13, 17);
 }
 
-function drawEdges(p, geo, toX, toY) {
+function drawEdges(p, geo, toX, toY, cull) {
   const edges = p.edges;
   const [wMin, wMax] = p.edge_range;
   const span = Math.max(wMax - wMin, 1e-9);
   const dense = edges.length > 12000;
+  // 放大后大部分边落在画面外，用包围盒剔除，省掉整帧的描边开销
+  const onScreen = (x1, y1, x2, y2) => {
+    if (!cull) return true;
+    const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+    return !(maxX < -6 || minX > cull.W + 6 || maxY < -6 || minY > cull.H + 6);
+  };
   // 三档颜色：簇内短边浅灰、跨簇中边蓝、稀疏带长边橙。
   // 长边=互达距离被拉长的桥，正是噪声被隔离的地方，必须让它跳出来。
   const styles = [
@@ -485,8 +566,11 @@ function drawEdges(p, geo, toX, toY) {
       const t = (edges[k][2] - wMin) / span;
       const bucket = t < 0.45 ? 0 : t < 0.8 ? 1 : 2;
       if (bucket !== pass) continue;
-      ctx.moveTo(toX(p.points[edges[k][0]][0]), toY(p.points[edges[k][0]][1]));
-      ctx.lineTo(toX(p.points[edges[k][1]][0]), toY(p.points[edges[k][1]][1]));
+      const x1 = toX(p.points[edges[k][0]][0]), y1 = toY(p.points[edges[k][0]][1]);
+      const x2 = toX(p.points[edges[k][1]][0]), y2 = toY(p.points[edges[k][1]][1]);
+      if (!onScreen(x1, y1, x2, y2)) continue;
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
     }
     ctx.strokeStyle = styles[pass].color;
     ctx.lineWidth = dense ? styles[pass].width * 0.7 : styles[pass].width;
@@ -516,9 +600,14 @@ function drawOutlierMarks(p, geo, toX, toY) {
 function buildHitGrid(p, toX, toY) {
   const cell = 14;
   const grid = new Map();
+  const W = canvas.clientWidth, H = canvas.clientHeight;
   for (let i = 0; i < p.points.length; i += 1) {
-    const gx = Math.floor(toX(p.points[i][0]) / cell);
-    const gy = Math.floor(toY(p.points[i][1]) / cell);
+    const x = toX(p.points[i][0]);
+    const y = toY(p.points[i][1]);
+    // 放大后画面外的点不可能被指到，不入网格，省掉大半个循环
+    if (x < -cell || x > W + cell || y < -cell || y > H + cell) continue;
+    const gx = Math.floor(x / cell);
+    const gy = Math.floor(y / cell);
     const key = `${gx},${gy}`;
     let bucket = grid.get(key);
     if (!bucket) { bucket = []; grid.set(key, bucket); }
@@ -949,9 +1038,12 @@ function histogram(sortedValues, binCount) {
 /* ------------------------------------------------------------ 交互 */
 
 function bindEvents() {
+  let drag = null;
+
   $('example-select').addEventListener('change', (event) => {
     state.exampleId = event.target.value;
     state.selectedCluster = null;
+    resetZoom();
     applyDefaults(currentExample());
     run();
   });
@@ -962,6 +1054,7 @@ function bindEvents() {
     state.space = button.dataset.space;
     [...$('space-switch').children].forEach((b) => b.classList.toggle('active', b === button));
     state.step = state.space === '2d' ? 1 : state.step;
+    resetZoom();
     run();
   });
 
@@ -988,6 +1081,7 @@ function bindEvents() {
   });
 
   canvas.addEventListener('mousemove', (event) => {
+    if (drag) { $('tooltip').hidden = true; return; }
     if (!state.payload || state.step === 3 || state.step === 4) {
       $('tooltip').hidden = true;
       return;
@@ -1015,6 +1109,40 @@ function bindEvents() {
   });
   canvas.addEventListener('mouseleave', () => { $('tooltip').hidden = true; });
 
+  // ---- 缩放：滚轮以鼠标为不动点，按住拖动平移，双击复位
+  const zoomable = () => state.payload && state.step !== 3 && state.step !== 4;
+  canvas.addEventListener('wheel', (event) => {
+    if (!zoomable()) return;
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(event.clientX - rect.left, event.clientY - rect.top, event.deltaY);
+    $('tooltip').hidden = true;
+  }, { passive: false });
+
+  canvas.addEventListener('mousedown', (event) => {
+    if (!zoomable() || state.zoom.k <= 1.001 || event.button !== 0) return;
+    drag = { x: event.clientX, y: event.clientY, tx: state.zoom.tx, ty: state.zoom.ty };
+    canvas.style.cursor = 'grabbing';
+    event.preventDefault();                       // 拖动时不要选中文字/拖出图片
+  });
+  window.addEventListener('mousemove', (event) => {
+    if (!drag) return;
+    state.zoom.tx = drag.tx + (event.clientX - drag.x);
+    state.zoom.ty = drag.ty + (event.clientY - drag.y);
+    clampZoom();
+    scheduleRender();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    drag = null;
+    canvas.style.cursor = state.zoom.k > 1.001 ? 'grab' : 'default';
+  });
+  canvas.addEventListener('dblclick', () => {
+    if (!zoomable() || state.zoom.k <= 1.001) return;
+    resetZoom();
+    render();
+  });
+
   // 簇的类别构成：图例和侧栏表格里带 data-mix 的元素，hover 才显示
   for (const host of [$('legend'), $('side-panel')]) {
     host.addEventListener('mouseover', (event) => {
@@ -1033,7 +1161,11 @@ function bindEvents() {
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (state.payload) render(); }, 120);
+    resizeTimer = setTimeout(() => {
+      if (!state.payload) return;
+      clampZoom();                              // 画布尺寸变了，偏移量要重新夹紧
+      render();
+    }, 120);
   });
 }
 
