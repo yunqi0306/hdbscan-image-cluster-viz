@@ -210,6 +210,25 @@ function syncSliderLimits() {
   $('ms-value').textContent = state.ms;
 }
 
+// 默认参数随数据量走：mcs 是绝对张数，同样的 26 在 500 张上合理，在 3925 张上会碎成几十个簇。
+// 比例来自项目里实测过的配置：500→26、3925→200、50000→200（UMAP 空间里更密，不需要按比例放大）。
+function defaultsFor(example) {
+  const n = example ? example.count : 500;
+  if (n <= 1000) return { mcs: Math.max(3, Math.round(n * 0.052)), ms: 2 };
+  if (n <= 8000) return { mcs: Math.round(n * 0.051), ms: Math.max(3, Math.round(n * 0.0075)) };
+  return { mcs: 200, ms: 30 };
+}
+
+function applyDefaults(example) {
+  const d = defaultsFor(example);
+  state.mcs = d.mcs;
+  state.ms = d.ms;
+  $('mcs-value').textContent = state.mcs;
+  $('ms-value').textContent = state.ms;
+  $('mcs-slider').value = state.mcs;
+  $('ms-slider').value = state.ms;
+}
+
 // 换数据集时把参数压回合法范围，否则从 3925 张切到 500 张会直接报错
 function clampParams() {
   const example = currentExample();
@@ -619,15 +638,13 @@ function drawCondensed() {
   const { W, H } = beginCanvas();
   const box = { x: 62, y: 22, w: W - 84, h: H - 58 };
   const layout = condensedLayout(p);
-  const maxLambda = Math.max(p.max_lambda, 1e-9);
-  // λ 的跨度往往有两三个数量级（簇出生在 0.06，点却在 8.85 才脱离），
-  // 线性刻度会把所有簇挤在顶部。改用对数刻度，并在轴上标注真实 λ。
+  // λ 轴只到"最深的那个簇出生位置"：再往下只有逐点脱离，画出来是空的，
+  // 而簇结构会全被挤到顶部。这个轴上没有丢信息，因为只画簇节点之间的连接。
   const positive = p.clusters.map((c) => c.birth_lambda).filter((v) => v > 0);
-  const lamMin = Math.max(1e-6, Math.min(...positive, maxLambda));
-  const denom = Math.log1p(maxLambda / lamMin) || 1;
-  const lamScale = (lam) => (lam <= 0 ? 0 : Math.log1p(lam / lamMin) / denom);
+  const birthMax = Math.max(...positive, 1e-6);
+  const maxLambda = birthMax * 1.08;
   const toX = (leaf) => box.x + (leaf / Math.max(1, layout.leafCount - 1)) * box.w;
-  const toY = (lambda) => box.y + lamScale(lambda) * box.h;
+  const toY = (lambda) => box.y + (Math.min(lambda, maxLambda) / maxLambda) * box.h;
 
   ctx.strokeStyle = '#e3e7ef';
   ctx.lineWidth = 1;
@@ -637,11 +654,8 @@ function drawCondensed() {
   ctx.stroke();
   ctx.font = '11px ui-monospace, monospace';
   ctx.fillStyle = '#6b7488';
-  const ticks = [0];
-  let tick = lamMin * 2;
-  while (tick < maxLambda) { ticks.push(tick); tick *= 2.8; }
-  ticks.push(maxLambda);
-  for (const lam of ticks) {
+  for (let k = 0; k <= 4; k += 1) {
+    const lam = (maxLambda * k) / 4;
     const y = toY(lam);
     ctx.beginPath();
     ctx.moveTo(box.x - 4, y);
@@ -654,7 +668,7 @@ function drawCondensed() {
   ctx.translate(16, box.y + box.h / 2);
   ctx.rotate(-Math.PI / 2);
   ctx.textAlign = 'center';
-  ctx.fillText('λ = 1/距离（对数刻度，越往下越紧密）', 0, 0);
+  ctx.fillText('λ = 1/距离（越往下越紧密）', 0, 0);
   ctx.restore();
   ctx.textAlign = 'left';
 
@@ -880,7 +894,7 @@ function bindEvents() {
   $('example-select').addEventListener('change', (event) => {
     state.exampleId = event.target.value;
     state.selectedCluster = null;
-    clampParams();
+    applyDefaults(currentExample());
     run();
   });
 
@@ -971,8 +985,7 @@ async function boot() {
     $('example-select').value = wantedExample;
   }
   const example = currentExample();
-  if (example && example.count >= 500) { state.mcs = 26; state.ms = 2; }
-  else if (example) { state.mcs = Math.max(2, Math.round(example.count / 20)); state.ms = 2; }
+  applyDefaults(example);
   if (params.get('mcs')) state.mcs = Number(params.get('mcs'));
   if (params.get('ms')) state.ms = Number(params.get('ms'));
   clampParams();
