@@ -187,8 +187,8 @@ async function run() {
     setStatus(`完成 · HDBSCAN ${fit.toFixed(2)}s`);
   } catch (err) {
     if (seq === state.requestSeq) setStatus('出错', false);
-    showOverlay('出错了', String(err.message || err));
-    setTimeout(hideOverlay, 2600);
+    showOverlay('出错了', `${err.message || err}（点一下关闭）`);
+    $('overlay').onclick = () => { $('overlay').hidden = true; $('overlay').onclick = null; };
   } finally {
     if (seq === state.requestSeq) {
       state.busy = false;
@@ -208,6 +208,18 @@ function syncSliderLimits() {
   ms.value = state.ms;
   $('mcs-value').textContent = state.mcs;
   $('ms-value').textContent = state.ms;
+}
+
+// 换数据集时把参数压回合法范围，否则从 3925 张切到 500 张会直接报错
+function clampParams() {
+  const example = currentExample();
+  if (!example) return;
+  state.mcs = Math.max(2, Math.min(state.mcs, Math.min(2000, example.count - 1)));
+  state.ms = Math.max(1, Math.min(state.ms, Math.min(400, example.count - 2)));
+  $('mcs-value').textContent = state.mcs;
+  $('ms-value').textContent = state.ms;
+  $('mcs-slider').value = state.mcs;
+  $('ms-slider').value = state.ms;
 }
 
 /* ------------------------------------------------------------ 步骤切换 */
@@ -291,6 +303,8 @@ function drawScatter(step) {
   }
 
   const dot = n > 12000 ? 1.6 : n > 3000 ? 2.2 : 3.2;
+  // 先画边再画点，避免密集簇内部的边把点盖住
+  if (step === 2) drawEdges(p, geo, toX, toY);
   for (const [key, bucket] of groups) {
     ctx.beginPath();
     if (key === 'core') {
@@ -315,7 +329,6 @@ function drawScatter(step) {
   }
 
   if (step === 1) drawCoreExamples(p, geo, toX, toY);
-  if (step === 2) drawEdges(p, geo, toX, toY);
   if (step === 5) drawOutlierMarks(p, geo, toX, toY);
   buildHitGrid(p, toX, toY);
 }
@@ -323,12 +336,16 @@ function drawScatter(step) {
 function drawCoreExamples(p, geo, toX, toY) {
   const core = p.core_display;
   const order = Array.from(core.keys()).sort((a, b) => core[a] - core[b]);
-  const picks = [0.3, 0.6, 0.92].map((q) => order[Math.floor(q * (order.length - 1))]);
+  const picks = [0.3, 0.65, 0.95].map((q) => order[Math.floor(q * (order.length - 1))]);
   const palette = ['#37b24d', '#e8590c', '#c92a2a'];
+  // UMAP 把点摊得很开，核心距离按真实比例画出来只有几个像素。
+  // 这里对所有圆统一放大同一个倍数（相对大小仍然真实），并在画布上标明倍数与真实数值。
+  const reference = core[picks[picks.length - 1]];
+  const factor = (0.19 * geo.side) / Math.max(reference, 1e-9);
   picks.forEach((index, k) => {
     const cx = toX(p.points[index][0]);
     const cy = toY(p.points[index][1]);
-    const r = core[index] * geo.side;
+    const r = core[index] * factor;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, 6.2832);
     ctx.strokeStyle = palette[k];
@@ -340,12 +357,25 @@ function drawCoreExamples(p, geo, toX, toY) {
     ctx.arc(cx, cy, 2.6, 0, 6.2832);
     ctx.fillStyle = palette[k];
     ctx.fill();
-    if (r > 14) {
-      ctx.font = '11px ui-monospace, monospace';
-      ctx.fillStyle = palette[k];
-      ctx.fillText(`核心距离 ${fmt(p.core[index])}`, cx + r * 0.72, cy - r * 0.72);
-    }
+    ctx.font = '11px ui-monospace, monospace';
+    const text = `核心距离 ${fmt(p.core[index])}`;
+    const tx = Math.min(cx + r * 0.62, geo.ox + geo.side - 108);
+    const ty = Math.max(geo.oy + 12, cy - r * 0.55);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+    ctx.strokeText(text, tx, ty);
+    ctx.fillStyle = palette[k];
+    ctx.fillText(text, tx, ty);
   });
+  // 放大倍数说明放在右上角，避开左下角的图例
+  ctx.font = '11px ui-monospace, monospace';
+  const note = '圆半径按同一倍数放大以便观察，标注是真实核心距离';
+  const noteWidth = ctx.measureText(note).width;
+  const nx = geo.ox + geo.side - noteWidth - 10;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillRect(nx - 6, geo.oy + 6, noteWidth + 12, 18);
+  ctx.fillStyle = '#6b7488';
+  ctx.fillText(note, nx, geo.oy + 19);
 }
 
 function drawEdges(p, geo, toX, toY) {
@@ -353,21 +383,24 @@ function drawEdges(p, geo, toX, toY) {
   const [wMin, wMax] = p.edge_range;
   const span = Math.max(wMax - wMin, 1e-9);
   const dense = edges.length > 12000;
-  ctx.lineWidth = dense ? 0.35 : 0.7;
-  const passes = dense ? 1 : 3;
-  for (let pass = 0; pass < passes; pass += 1) {
+  // 三档颜色：簇内短边浅灰、跨簇中边蓝、稀疏带长边橙。
+  // 长边=互达距离被拉长的桥，正是噪声被隔离的地方，必须让它跳出来。
+  const styles = [
+    { color: 'rgba(160,172,196,0.75)', width: 0.6 },
+    { color: 'rgba(90,120,190,0.8)', width: 1.0 },
+    { color: 'rgba(232,89,12,0.92)', width: 1.8 },
+  ];
+  for (let pass = 0; pass < styles.length; pass += 1) {
     ctx.beginPath();
     for (let k = 0; k < edges.length; k += 1) {
       const t = (edges[k][2] - wMin) / span;
-      const bucket = t < 0.34 ? 0 : t < 0.67 ? 1 : 2;
+      const bucket = t < 0.45 ? 0 : t < 0.8 ? 1 : 2;
       if (bucket !== pass) continue;
       ctx.moveTo(toX(p.points[edges[k][0]][0]), toY(p.points[edges[k][0]][1]));
       ctx.lineTo(toX(p.points[edges[k][1]][0]), toY(p.points[edges[k][1]][1]));
     }
-    const alphas = [0.16, 0.28, 0.5];
-    ctx.strokeStyle = p.space.display_is_geometry
-      ? `rgba(45,55,80,${alphas[pass]})`
-      : `rgba(76,110,245,${alphas[pass]})`;
+    ctx.strokeStyle = styles[pass].color;
+    ctx.lineWidth = dense ? styles[pass].width * 0.7 : styles[pass].width;
     if (!p.space.display_is_geometry) ctx.setLineDash([3, 3]);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -437,12 +470,26 @@ function drawDendrogram() {
   const linkage = p.linkage;
   const maxDist = linkage.length ? linkage[linkage.length - 1][2] : 1;
 
+  // 叶子顺序用后序遍历分配：保证每个子树的叶子连续，
+  // 否则每层合并都会横跨整个画面，画出来是一团乱线而不是树。
   const xs = new Float64Array(2 * n - 1);
-  for (let i = 0; i < n; i += 1) xs[i] = i;
-  for (let k = 0; k < linkage.length; k += 1) {
-    xs[n + k] = (xs[linkage[k][0]] + xs[linkage[k][1]]) / 2;
+  let counter = 0;
+  const root = n + linkage.length - 1;
+  const stack = [[root, 0]];
+  while (stack.length) {
+    const [node, phase] = stack.pop();
+    if (node < n) { xs[node] = counter; counter += 1; continue; }
+    const [l, r] = linkage[node - n];
+    if (phase === 0) {
+      stack.push([node, 1]);
+      stack.push([r, 0]);
+      stack.push([l, 0]);
+    } else {
+      xs[node] = (xs[l] + xs[r]) / 2;
+    }
   }
-  const toX = (node) => box.x + (xs[node] / Math.max(1, n - 1)) * box.w;
+  const leafSpan = Math.max(1, counter - 1);
+  const toX = (node) => box.x + (xs[node] / leafSpan) * box.w;
   const toY = (dist) => box.y + box.h - (dist / Math.max(maxDist, 1e-9)) * box.h;
 
   // 轴
@@ -490,19 +537,21 @@ function drawDendrogram() {
   }
   ctx.stroke();
 
-  // 每个被选中的簇在"出生高度"处留一个刻度
+  // 每个被选中的簇在"出生高度"处留一条刻度线
+  ctx.setLineDash([5, 4]);
+  ctx.lineWidth = 1;
   for (const cluster of p.clusters) {
     if (!cluster.selected || !cluster.birth_lambda) continue;
     const y = toY(1 / cluster.birth_lambda);
     ctx.strokeStyle = colorOf(cluster.label);
-    ctx.lineWidth = 1.4;
-    ctx.setLineDash([5, 4]);
+    ctx.globalAlpha = 0.4;
     ctx.beginPath();
     ctx.moveTo(box.x, y);
     ctx.lineTo(box.x + box.w, y);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
   }
+  ctx.setLineDash([]);
   state.hitGrid = null;
   state.view = { box };
 }
@@ -557,8 +606,14 @@ function drawCondensed() {
   const box = { x: 62, y: 22, w: W - 84, h: H - 58 };
   const layout = condensedLayout(p);
   const maxLambda = Math.max(p.max_lambda, 1e-9);
+  // λ 的跨度往往有两三个数量级（簇出生在 0.06，点却在 8.85 才脱离），
+  // 线性刻度会把所有簇挤在顶部。改用对数刻度，并在轴上标注真实 λ。
+  const positive = p.clusters.map((c) => c.birth_lambda).filter((v) => v > 0);
+  const lamMin = Math.max(1e-6, Math.min(...positive, maxLambda));
+  const denom = Math.log1p(maxLambda / lamMin) || 1;
+  const lamScale = (lam) => (lam <= 0 ? 0 : Math.log1p(lam / lamMin) / denom);
   const toX = (leaf) => box.x + (leaf / Math.max(1, layout.leafCount - 1)) * box.w;
-  const toY = (lambda) => box.y + (lambda / maxLambda) * box.h;
+  const toY = (lambda) => box.y + lamScale(lambda) * box.h;
 
   ctx.strokeStyle = '#e3e7ef';
   ctx.lineWidth = 1;
@@ -568,12 +623,16 @@ function drawCondensed() {
   ctx.stroke();
   ctx.font = '11px ui-monospace, monospace';
   ctx.fillStyle = '#6b7488';
-  for (let k = 0; k <= 4; k += 1) {
-    const lam = (maxLambda * k) / 4;
+  const ticks = [0];
+  let tick = lamMin * 2;
+  while (tick < maxLambda) { ticks.push(tick); tick *= 2.8; }
+  ticks.push(maxLambda);
+  for (const lam of ticks) {
     const y = toY(lam);
     ctx.beginPath();
     ctx.moveTo(box.x - 4, y);
     ctx.lineTo(box.x, y);
+    ctx.strokeStyle = '#e3e7ef';
     ctx.stroke();
     ctx.fillText(fmt(lam, 2), 8, y + 3.5);
   }
@@ -581,7 +640,7 @@ function drawCondensed() {
   ctx.translate(16, box.y + box.h / 2);
   ctx.rotate(-Math.PI / 2);
   ctx.textAlign = 'center';
-  ctx.fillText('λ = 1/距离（越往下越紧密）', 0, 0);
+  ctx.fillText('λ = 1/距离（对数刻度，越往下越紧密）', 0, 0);
   ctx.restore();
   ctx.textAlign = 'left';
 
@@ -614,8 +673,11 @@ function drawCondensed() {
     const isSelected = selected.has(cluster.node);
     ctx.fillStyle = isSelected ? colorOf(cluster.label) : 'rgba(150,160,180,0.4)';
     ctx.fillRect(x0, y - barH / 2, Math.max(2, x1 - x0), isSelected ? barH + 1.5 : barH);
-    if (isSelected && x1 - x0 > 46) {
+    if (isSelected && x1 - x0 > 62) {
       ctx.font = '10.5px ui-monospace, monospace';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.strokeText(`${cluster.size}`, x1 + 5, y + 3.5);
       ctx.fillStyle = '#3c4458';
       ctx.fillText(`${cluster.size}`, x1 + 5, y + 3.5);
     }
@@ -653,6 +715,11 @@ function legendForStep(step, p) {
     items.push(`<span><i style="background:${colorOf(i)}"></i>簇 ${i}</span>`);
   }
   if (p.summary.noise > 0) items.push(`<span><i style="background:${NOISE}"></i>噪声</span>`);
+  if (step === 2) {
+    items.push('<span><i style="background:#a0acc4"></i>簇内短边' 
+      + '</span><span><i style="background:#5a78be"></i>跨簇</span>'
+      + '<span><i style="background:#e8590c"></i>稀疏桥（最长）</span>');
+  }
   if (step === 5) items.push('<span><i style="background:#fff;border:1.5px solid #d9480f"></i>GLOSH 前 12</span>');
   return items.join('');
 }
@@ -799,6 +866,7 @@ function bindEvents() {
   $('example-select').addEventListener('change', (event) => {
     state.exampleId = event.target.value;
     state.selectedCluster = null;
+    clampParams();
     run();
   });
 
@@ -869,6 +937,9 @@ function bindEvents() {
 async function boot() {
   buildStepList();
   bindEvents();
+  const params = new URLSearchParams(location.search);
+  // 支持 ?space=2d&step=4&mcs=26&ms=2&example=xxx，方便演示时直接打开到某一步
+  if (['2d', '10d'].includes(params.get('space'))) state.space = params.get('space');
   [...$('space-switch').children].forEach((b) => b.classList.toggle('active', b.dataset.space === state.space));
   try {
     await loadExamples();
@@ -880,11 +951,21 @@ async function boot() {
     showOverlay('没有可用示例', '先在终端运行 python main.py extract 生成一个示例');
     return;
   }
+  const wantedExample = params.get('example');
+  if (wantedExample && state.examples.some((x) => x.id === wantedExample)) {
+    state.exampleId = wantedExample;
+    $('example-select').value = wantedExample;
+  }
   const example = currentExample();
   if (example && example.count >= 500) { state.mcs = 26; state.ms = 2; }
   else if (example) { state.mcs = Math.max(2, Math.round(example.count / 20)); state.ms = 2; }
+  if (params.get('mcs')) state.mcs = Number(params.get('mcs'));
+  if (params.get('ms')) state.ms = Number(params.get('ms'));
+  clampParams();
   syncSliderLimits();
-  run();
+  await run();
+  const wantedStep = Number(params.get('step'));
+  if (Number.isFinite(wantedStep) && wantedStep >= 1) gotoStep(wantedStep);
 }
 
 boot();

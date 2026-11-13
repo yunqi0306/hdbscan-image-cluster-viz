@@ -3,6 +3,9 @@ Pillow>=10
 scikit-learn>=1.6,<2
 hdbscan==0.8.44
 
+# UMAP 降维：core.py 的 --umap 和网页可视化都依赖它
+umap-learn>=0.5
+
 # CNN 特征后端需要（可选）：不装则 extract 自动退回颜色纹理特征
 # 国内建议用镜像：pip install torch torchvision -i https://pypi.tuna.tsinghua.edu.cn/simple
 torch>=2.0

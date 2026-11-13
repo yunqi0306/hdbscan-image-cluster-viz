@@ -2,6 +2,48 @@
 
 本版本只保留数据处理与命令行入口，后续可接网页后端。
 
+## 网页可视化（HDBSCAN 六步过程）
+
+不用装 Flask 之类的额外依赖，标准库起服务即可，断网也能跑：
+
+```
+venv\Scripts\python.exe server.py          # 打开 http://127.0.0.1:8765
+```
+
+页面把 HDBSCAN 拆成六步，一屏切换，参数滑块实时重算：
+
+1. 核心距离 / 互达距离（圆半径可调放大，标注为真实值）
+2. 互达距离下的最小生成树（短边灰、跨簇蓝、稀疏桥橙）
+3. 单链接层次树（虚线标出每个被选中簇的出生高度）
+4. 压缩凝聚树 + excess of mass（右侧表格给出每个候选簇"选中/拆开/吸收"的判决）
+5. 簇、成员概率、GLOSH 离群分数（悬停看缩略图，点簇只看这一簇）
+6. 调参（拖 mcs/ms 观察簇的出现与塌缩）
+
+两个空间，整页联动切换，不会混搭：
+
+- **10D 结果模式**：HDBSCAN 在 10 维 UMAP 空间运行，散点是二维投影，边为虚线（拓扑真实、长度不真实）。
+- **2D 教学模式**：HDBSCAN 直接在二维嵌入上运行，散点、核心距离圆、边长全部几何真实。
+
+数据来自 `examples/*/metadata.json`，下拉框直接选，不会列出原始数据集目录（如 `examples/CIFAR-10`）。
+
+首次打开某份数据需要生成 UMAP 嵌入（二维 + 十维各一次），之后缓存在
+`examples/<示例ID>/embeddings.npz`，不再重算。预生成可以提前跑：
+
+```
+venv\Scripts\python.exe viz.py embed --example "Imagenette demo_500"
+venv\Scripts\python.exe viz.py list
+venv\Scripts\python.exe viz.py dump --example "Imagenette demo_500" --mcs 26 --ms 2 --space 10d
+```
+
+`dump` 会打印自检结果（互达距离与库内 MST 权重的偏差、labels/membership 是否与库一致、
+稳定性复刻的偏差），用来确认网页上的数字没有算歪。
+
+演示时可以直接打开某一步：
+`http://127.0.0.1:8765/?space=2d&step=4&mcs=26&ms=2`
+
+规模提醒：≤5000 点滑块连续实时重算；超过 20000 点（如 `CIFAR-10 images train` 的 50000 张）
+滑块改为"松开才重算"，一次约 20 秒，首次生成嵌入需要几分钟。
+
 1. PyCharm 打开本目录，选择 Python 3.11–3.13 解释器（推荐独立虚拟环境）。
 2. 在 PyCharm Terminal 中执行：
    python -m pip install -r requirements.txt
@@ -21,6 +63,9 @@ extract 与 cluster 运行时，终端用单行刷新显示进度：已处理/�
 文件：
 - core.py：读取图像、提取特征、保存示例、执行 HDBSCAN。
 - main.py：命令行入口。
+- viz.py：网页用的六步中间量导出层（不修改 core.py 行为）。
+- server.py：标准库 http.server 起的本地服务。
+- static/：单页前端，原生 JS + Canvas，无构建步骤。
 - requirements.txt：所需依赖，不再需要 matplotlib。
 - examples/：已保存示例，包含特征、缩略图、元数据。现有合成颜色示例仅用于流程验证。
 
