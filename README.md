@@ -1,0 +1,83 @@
+# 无窗口 Python 原型 / PyCharm 使用说明
+
+本版本只保留数据处理与命令行入口，后续可接网页后端。
+
+1. PyCharm 打开本目录，选择 Python 3.11–3.13 解释器（推荐独立虚拟环境）。
+2. 在 PyCharm Terminal 中执行：
+   python -m pip install -r requirements.txt
+3. 提取图片文件夹或 ZIP：
+   python main.py extract --source "D:\datasets\images" --name "我的示例" --features dino
+   （--features 可省略，默认 auto 即 ResNet18；dino 用自监督 DINOv2-small，聚类效果最好；handcrafted 为旧的颜色纹理特征）
+4. 查看示例 ID：
+   python main.py list
+5.    将下面的 ID 替换为上一步输出：
+   python main.py cluster --example 示例ID --min-cluster-size 10 --min-samples 5
+
+extract 与 cluster 运行时，终端用单行刷新显示进度：已处理/总数、百分比、处理速度、已用时间、预计剩余；完成后该行自动清除，不会刷屏。
+
+若使用 PyCharm Run Configuration：脚本选 main.py，Parameters 填 list，或填上述 extract/cluster 后的完整参数（不含 python main.py）；工作目录选本项目目录。
+直接右键运行 main.py 会输出帮助，不会弹窗。
+
+文件：
+- core.py：读取图像、提取特征、保存示例、执行 HDBSCAN。
+- main.py：命令行入口。
+- requirements.txt：所需依赖，不再需要 matplotlib。
+- examples/：已保存示例，包含特征、缩略图、元数据。现有合成颜色示例仅用于流程验证。
+
+每个示例目录 examples/示例ID/ 的内容：
+- features.npz：L2 归一化特征、PCA 聚类特征、二维坐标。
+- thumbnails/：全部缩略图放在这一个文件夹里，文件名 0.jpg…N-1.jpg，顺序与 metadata.json 的 images 一致。
+- metadata.json：显示名、原始文件路径列表、张数、跳过原因、缩略图说明。
+
+聚类输出保存在 examples/示例ID/results/mcs参数_ms参数/（若 cluster 时指定了 --pca，目录名追加 _d维度，如 mcs20_ms3_d12）：
+- labels.csv：图片名称、簇编号、成员强度、GLOSH 离群分数。
+- structures.npz：最小生成树、层次树、凝聚树、二维坐标，留给后续网页使用。
+- summary.json：参数、簇数、噪声数、总张数、pca_dim，以及 cluster_sizes（每个簇的张数，键为簇编号）。同一示例同一参数再次运行会覆盖该结果目录中的结果文件。
+聚类结束时终端还会打印一行“簇大小”，按张数从多到少列出每个簇及其占比，超过 12 个簇时只列前 12 个。
+
+当前限制：
+特征有三种后端，由 extract 的 --features 选择（run_pycharm.py 中为 FEATURE_BACKEND）：
+- handcrafted：颜色直方图 + 空间颜色 + 梯度，242 维，PCA 到 32 维。不需要 torch。描述的是画面配色，无法区分 CIFAR-10 这种按物体形状分类的数据集，仅适合按色调分组的场景。
+- cnn：预训练 ResNet18（ImageNet）全局平均池化，512 维，PCA 到 64 维。需要 torch + torchvision，CPU 上约 73 张/秒。
+- dino：DINOv2-small 自监督 ViT-S/14 的 CLS token，384 维，PCA 到 64 维。等价于 --features cnn --model dinov2-small。需要 torch + transformers，CPU 上约 15 张/秒。
+- auto：装了 torch 就用 cnn（ResNet18），否则退回 handcrafted。默认值。
+
+--model 可选 resnet18 / resnet50 / dinov2-small，仅对 cnn、dino 后端生效。
+DINOv2 权重放在 models/dinov2-small/，缺失时自动从 HF 镜像（默认 https://hf-mirror.com，可用环境变量 HF_ENDPOINT 覆盖）下载约 85 MB。
+默认 PCA 维度：dino 12、cnn 64、handcrafted 32。
+cluster 支持 --pca 维度：用示例中保存的原始特征重新降维后再聚类，不需要重新 extract；指定时结果目录名追加 _d维度，避免覆盖不同维度的结果。
+
+自监督特征（dino）明显优于 ImageNet 监督特征（cnn）。CIFAR-10 test 10000 张实测：
+- kNN(k=10) 准确率：颜色特征 38.6% → ResNet18 82.2% → DINOv2 95.6%
+- 真实标签轮廓系数（5000 张抽样）：ResNet18 0.042 → DINOv2 0.149（PCA 12 维时 0.364）
+- HDBSCAN（精确 MST、PCA 12 维、mcs=15、ms=2）：11 个簇、31.4% 噪声，ARI 0.358（ResNet18 最好只有 0.061）
+- 簇构成：ship 99.6%、airplane 96.4%、horse 99.4%、deer 99.3% 为高纯度单类簇；automobile+truck、cat+dog 各合并为一簇（语义相邻，合理）；frog+bird 混为一簇，另有若干 bird 小碎片
+- 维度不能太高：DINOv2 特征在 12 维最优，16 维开始碎片化，24 维以上退化成"一个大簇"（96 维时 75.9% 挤一簇）
+- 注意：本项目的 cluster() 使用精确最小生成树（approx_min_span_tree=False），与 hdbscan 默认的近似 MST 结果会有少量差异，对照数据时需保持一致
+
+至少 5 张有效图片，张数不设上限（张数越多，提取与聚类耗时、内存占用越高）；损坏图片跳过，原因记录在 metadata.json。
+聚类使用 PCA 后的低维特征，二维坐标仅用于未来展示。
+噪声 -1 不等于业务异常，离群分数不是概率。
+当前不支持往已有示例追加图片，需要重新创建示例。
+
+## PyCharm 点击运行（推荐）
+打开 run_pycharm.py，右键 → 运行 run_pycharm，无需填写运行参数。
+默认聚类现有的 60 张合成测试图片。
+处理自己的数据：将顶部 ACTION 改为 "extract"，DATASET_PATH 改为真实文件夹或 ZIP 路径，修改 EXAMPLE_NAME，然后点击运行。
+保存完成后复制输出的示例 ID，填入 EXAMPLE_ID，将 ACTION 改回 "cluster" 再运行。
+ACTION="list" 可列出所有示例。结果显示在 PyCharm 的 Run 面板，不会弹窗。
+解释器选择本项目 venv/Scripts/python.exe。
+
+## CIFAR-10 数据（已下载）
+examples/CIFAR-10/cifar-10-binary.tar.gz：全量官方格式数据包，MD5 c32a1d4ab5d03f1284b67883e8d87530。
+镜像来自 MindSpore 文档：https://mindspore-website.obs.cn-north-4.myhuaweicloud.com/notebook/datasets/cifar-10-binary.tar.gz
+examples/CIFAR-10/images/train：50000 张 PNG；images/test：10000 张 PNG。
+examples/CIFAR-10/demo_500：10 类各取训练批次中前 50 张，共 500 张；它们是全量数据的副本，不是额外样本。
+examples/1e34290f02224106a7cd20d77690a041：CIFAR-10 test 10000 张的 DINOv2 特征示例（recommended）。
+examples/19fa495a44734d25ba2d1c9e3f455faf：同一批图的 ResNet18 特征示例，用于对比。
+
+run_pycharm.py 默认 ACTION="cluster"、EXAMPLE_ID="1e34290f02224106a7cd20d77690a041"、PCA_DIM=12、mcs=15/ms=2，右键运行即得到 11 个簇的结果。
+重新提取：ACTION="extract"，DATASET_PATH 保持 demo_500 路径。每次会创建新的唯一 ID，请复制控制台输出的 ID 到 EXAMPLE_ID，再切回 cluster。
+不要将 DATASET_PATH 指向整个 examples 或整个 CIFAR-10 目录，这会重复读取原图、子集或缩略图。
+已取消单次张数上限，可直接指向全量 images/train 或 images/test；但张数越大，特征提取越慢、HDBSCAN 的精确最小生成树越吃内存与时间，建议先用子集验证参数。
+类别文件夹名称不会参与特征计算，因此无监督聚类不会保证得到 10 个簇。

@@ -1,0 +1,15 @@
+# 虚拟环境与缓存
+venv/
+__pycache__/
+*.pyc
+.idea/
+.workbuddy/
+
+# 数据与产物：体积大且可重新生成，不进仓库
+examples/
+models/
+*.npz
+
+# 系统杂项
+Thumbs.db
+.DS_Store

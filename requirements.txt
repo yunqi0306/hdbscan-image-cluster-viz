@@ -1,0 +1,13 @@
+numpy>=2.0,<3
+Pillow>=10
+scikit-learn>=1.6,<2
+hdbscan==0.8.44
+
+# CNN 特征后端需要（可选）：不装则 extract 自动退回颜色纹理特征
+# 国内建议用镜像：pip install torch torchvision -i https://pypi.tuna.tsinghua.edu.cn/simple
+torch>=2.0
+torchvision>=0.15
+
+# DINOv2 特征后端需要（可选）：--model dinov2-small 时使用
+# 权重放在 models/dinov2-small/，缺失时程序会自动从 HF 镜像下载
+transformers>=4.40

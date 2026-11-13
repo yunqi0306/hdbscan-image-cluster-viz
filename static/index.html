@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HDBSCAN 聚类过程可视化</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">H</span>
+    <div>
+      <h1>HDBSCAN 聚类过程</h1>
+      <p class="brand-sub">从核心距离到离群分数，六步走完</p>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label class="field">
+      <span>数据集</span>
+      <select id="example-select"></select>
+    </label>
+
+    <div class="field">
+      <span>空间</span>
+      <div class="segmented" id="space-switch" role="group">
+        <button type="button" data-space="10d">10D 结果</button>
+        <button type="button" data-space="2d">2D 教学</button>
+      </div>
+    </div>
+
+    <label class="field slider-field">
+      <span>min_cluster_size <b id="mcs-value">26</b></span>
+      <input type="range" id="mcs-slider" min="2" max="500" step="1" value="26">
+    </label>
+
+    <label class="field slider-field">
+      <span>min_samples <b id="ms-value">2</b></span>
+      <input type="range" id="ms-slider" min="1" max="200" step="1" value="2">
+    </label>
+
+    <div class="status" id="status">就绪</div>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="stage">
+    <div class="stage-head">
+      <div>
+        <h2 id="step-title">第 1 步 · 核心距离与互达距离</h2>
+        <p id="step-subtitle">每个点先问一句：我周围 min_samples 个邻居有多远？</p>
+      </div>
+      <div class="chips" id="step-chips"></div>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="viz"></canvas>
+      <div class="tooltip" id="tooltip" hidden></div>
+      <div class="overlay" id="overlay" hidden>
+        <div class="overlay-card">
+          <div class="spinner"></div>
+          <p id="overlay-text">计算中…</p>
+          <small id="overlay-hint"></small>
+        </div>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="side-block" id="step-note"></div>
+    <div class="side-block" id="side-panel"></div>
+  </aside>
+</main>
+
+<footer class="stepbar">
+  <button class="nav" id="prev-step" type="button">← 上一步</button>
+  <ol class="steps" id="step-list"></ol>
+  <button class="nav" id="next-step" type="button">下一步 →</button>
+  <div class="run-info" id="run-info"></div>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

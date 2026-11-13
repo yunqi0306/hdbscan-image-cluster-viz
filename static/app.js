@@ -1,0 +1,890 @@
+/* HDBSCAN 六步可视化 —— 原生 JS + Canvas，无构建工具、无第三方库 */
+
+const PALETTE = [
+  '#4c6ef5', '#12b886', '#e8590c', '#7048e8', '#1098ad',
+  '#f59f00', '#d6336c', '#37b24d', '#5f3dc4', '#0c8599',
+  '#c92a2a', '#495057',
+];
+const NOISE = '#b8bfcd';
+const ACCENT = '#4c6ef5';
+
+const STEPS = [
+  {
+    n: 1, short: '核心距离',
+    title: '第 1 步 · 核心距离与互达距离',
+    sub: '每个点先量一下：离我第 min_samples 近的邻居有多远？',
+    note: `<h3>这一步在做什么</h3>
+      <p>HDBSCAN 不相信"密度"这种模糊的词，它用两个可计算的量：</p>
+      <p><code>核心距离</code> = 一个点到它第 <code>min_samples</code> 个最近邻的距离。稀疏区域的核心距离大，稠密区域的小。</p>
+      <p><code>互达距离</code> = max(核心距离<sub>u</sub>, 核心距离<sub>v</sub>, 距离<sub>uv</sub>)。它保证：只要有一个点处在稀疏区域，这条边就自动被拉长。</p>
+      <p class="hint">关键效果：噪声点被"推远"了。它不需要被单独标记，距离本身就把它隔离出去——这是 HDBSCAN 相对 DBSCAN 最根本的一步。</p>`,
+  },
+  {
+    n: 2, short: '最小生成树',
+    title: '第 2 步 · 互达距离下的最小生成树',
+    sub: '把所有点连通、总代价最小，用的代价就是互达距离。',
+    note: `<h3>这一步在做什么</h3>
+      <p>把每个点当成图的节点，两两之间都有一条边，边长是互达距离，然后取最小生成树（MST）。</p>
+      <p>MST 只有 <code>n-1</code> 条边，却保留了全部层次信息：<b>哪些点应该先连起来</b>。</p>
+      <p class="hint">注意边长的含义——一条边很长，不是因为它两端离得远，而是因为中间有稀疏带。这正是上一步"互达距离"想要的效果。</p>`,
+  },
+  {
+    n: 3, short: '层次树',
+    title: '第 3 步 · 单链接层次聚类树',
+    sub: '把 MST 的边从小到大依次接上，就长出一棵二叉树。',
+    note: `<h3>这一步在做什么</h3>
+      <p>按边长从小到大处理 MST 的边：每接上一条，就可能把两个子簇合并成一个。合并时的高度（距离）记在树上，就得到<b>单链接层次树</b>。</p>
+      <p>这棵树和普通层次聚类长得一样，但它是在<b>互达距离</b>上长出来的，所以噪声点从一开始就被隔离在小枝里。</p>
+      <p class="hint">问题来了：在哪个高度切一刀，才算"真正的簇"？固定高度切就是 DBSCAN，切不准就全错。下一步给出 HDBSCAN 的答案。</p>`,
+  },
+  {
+    n: 4, short: '凝聚树',
+    title: '第 4 步 · 压缩凝聚树与 excess of mass',
+    sub: '把树压缩成"每个簇活多长"，再按稳定性挑簇——不切高度，反而让树自己说哪些簇值得留下。',
+    note: `<h3>这一步在做什么</h3>
+      <p><b>压缩</b>：少于 <code>min_cluster_size</code> 个点的簇不算数，把它们压成散点；纵轴换成 <code>λ = 1/距离</code>，越往下越紧密。</p>
+      <p><b>稳定性</b>：一个簇的稳定性 = 它在 λ 轴上"活"了多长 × 每个时刻的成员数。面积越大，越像真的簇。</p>
+      <p><b>excess of mass</b>：从下往上比较——如果一个簇的<b>子簇稳定性之和</b>比它自己还大，就放弃这个簇、保留子簇；否则保留它、子簇全部作废。</p>
+      <p class="hint">右侧表格里"子树"大于"自身"的那些簇，就是被拆开的；反过来的是被上层吸收的。判定理由直接来自库的源码，不是我的解释。</p>`,
+  },
+  {
+    n: 5, short: '最终结果',
+    title: '第 5 步 · 簇、成员概率与离群分数',
+    sub: '选中的簇给标签，其余判为噪声；每个点还额外得到一个 GLOSH 离群分数。',
+    note: `<h3>这一步在做什么</h3>
+      <p><b>成员概率</b>：这个点在自己的簇里有多"核心"。边缘点接近 0，核心点接近 1。</p>
+      <p><b>GLOSH 离群分数</b>：只描述"它相对于自己被归属的簇有多孤立"，越接近 1 越离群。它不是概率，也不等于业务异常。</p>
+      <p class="hint">噪声（<code>-1</code>）不等于错误：它是"密度不足以构成簇"的诚实结论。点一下右侧的簇可以只看这个簇的点。</p>`,
+  },
+  {
+    n: 6, short: '调参',
+    title: '第 6 步 · 参数如何改变结果',
+    sub: '拖动滑块，看簇怎么被合并、被拆开、被丢进噪声。',
+    note: `<h3>两个参数各自管什么</h3>
+      <p><code>min_cluster_size</code>：多小的群体才配叫簇。调大 → 小簇被并进噪声，簇数下降。</p>
+      <p><code>min_samples</code>：判断密度时看几个邻居。调大 → 更保守，噪声比例上升，簇边界更紧。</p>
+      <p class="hint">演示建议：先把 mcs 拖到很大（比如 200），所有簇塌成噪声；再慢慢拖回来，看簇在哪一个值上"突然出现"。那一刻就是数据里真实的密度尺度。</p>`,
+  },
+];
+
+const state = {
+  examples: [], exampleId: null, space: '10d',
+  mcs: 26, ms: 2, payload: null, step: 1,
+  selectedCluster: null, hover: null, busy: false,
+  requestSeq: 0, view: null, hitGrid: null, startedAt: 0,
+};
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('viz');
+const ctx = canvas.getContext('2d');
+let sliderTimer = null;
+
+/* ------------------------------------------------------------ 基础工具 */
+
+function dpr() { return Math.min(window.devicePixelRatio || 1, 2); }
+
+function beginCanvas() {
+  const ratio = dpr();
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+  }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { W: w, H: h };
+}
+
+function colorOf(label) {
+  return label < 0 ? NOISE : PALETTE[label % PALETTE.length];
+}
+
+function fmt(value, digits = 3) {
+  if (value === null || value === undefined) return '—';
+  if (!Number.isFinite(value)) return '—';
+  if (Math.abs(value) >= 1000) return value.toFixed(0);
+  return value.toFixed(digits).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function thumbUrl(index) {
+  return `/api/thumb/${encodeURIComponent(state.exampleId)}/${index}`;
+}
+
+function setStatus(text, busy = false) {
+  const el = $('status');
+  el.textContent = text;
+  el.classList.toggle('busy', busy);
+}
+
+function showOverlay(text, hint = '') {
+  $('overlay').hidden = false;
+  $('overlay-text').textContent = text;
+  $('overlay-hint').textContent = hint;
+}
+function hideOverlay() { $('overlay').hidden = true; }
+
+/* ------------------------------------------------------------ 数据加载 */
+
+async function loadExamples() {
+  const res = await fetch('/api/examples');
+  const data = await res.json();
+  state.examples = data.examples;
+  const select = $('example-select');
+  select.innerHTML = '';
+  for (const item of state.examples) {
+    const option = document.createElement('option');
+    option.value = item.id;
+    const mark = item.has_embeddings ? '' : ' · 首次需生成嵌入';
+    option.textContent = `${item.name} · ${item.count} 张${mark}`;
+    select.appendChild(option);
+  }
+  const preferred = state.examples.find((x) => x.name.includes('Imagenette') && x.count === 500)
+    || state.examples[0];
+  if (preferred) {
+    state.exampleId = preferred.id;
+    select.value = preferred.id;
+  }
+}
+
+function currentExample() {
+  return state.examples.find((x) => x.id === state.exampleId);
+}
+
+async function run() {
+  if (!state.exampleId || state.busy) return;
+  const example = currentExample();
+  const seq = ++state.requestSeq;
+  state.busy = true;
+  const count = example ? example.count : 0;
+  setStatus('计算中…', true);
+  const needsEmbed = example && !example.has_embeddings;
+  showOverlay(needsEmbed ? '首次需要生成 UMAP 嵌入' : '运行 HDBSCAN…',
+    needsEmbed ? `这份数据有 ${count} 张，二维和十维嵌入各要算一次，可能几分钟，只做一次。`
+      : `${count} 个点，mcs=${state.mcs}，ms=${state.ms}`);
+  state.startedAt = performance.now();
+
+  try {
+    const res = await fetch('/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        example_id: state.exampleId, min_cluster_size: state.mcs,
+        min_samples: state.ms, space: state.space,
+      }),
+    });
+    const data = await res.json();
+    if (seq !== state.requestSeq) return;           // 已经有更新的请求，丢弃这次结果
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    state.payload = data;
+    if (data.timing.embeddings_computed) {
+      const item = currentExample();
+      if (item) item.has_embeddings = true;
+    }
+    syncSliderLimits();
+    state.selectedCluster = null;
+    render();
+    const fit = data.timing.fit_seconds;
+    setStatus(`完成 · HDBSCAN ${fit.toFixed(2)}s`);
+  } catch (err) {
+    if (seq === state.requestSeq) setStatus('出错', false);
+    showOverlay('出错了', String(err.message || err));
+    setTimeout(hideOverlay, 2600);
+  } finally {
+    if (seq === state.requestSeq) {
+      state.busy = false;
+      hideOverlay();
+    }
+  }
+}
+
+function syncSliderLimits() {
+  const p = state.payload;
+  if (!p) return;
+  const n = p.point_count;
+  const mcs = $('mcs-slider'), ms = $('ms-slider');
+  mcs.max = Math.max(3, Math.min(2000, n - 1));
+  ms.max = Math.max(2, Math.min(400, n - 2));
+  mcs.value = state.mcs;
+  ms.value = state.ms;
+  $('mcs-value').textContent = state.mcs;
+  $('ms-value').textContent = state.ms;
+}
+
+/* ------------------------------------------------------------ 步骤切换 */
+
+function buildStepList() {
+  const list = $('step-list');
+  list.innerHTML = '';
+  STEPS.forEach((step) => {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = `<span class="num">${step.n}</span>${step.short}`;
+    button.addEventListener('click', () => gotoStep(step.n));
+    li.appendChild(button);
+    list.appendChild(li);
+  });
+}
+
+function gotoStep(n) {
+  state.step = Math.max(1, Math.min(STEPS.length, n));
+  state.selectedCluster = null;
+  render();
+}
+
+function render() {
+  const p = state.payload;
+  const meta = STEPS[state.step - 1];
+  document.querySelectorAll('#step-list button').forEach((button, index) => {
+    button.classList.toggle('active', index + 1 === state.step);
+    button.classList.toggle('done', index + 1 < state.step);
+  });
+  $('prev-step').disabled = state.step === 1;
+  $('next-step').disabled = state.step === STEPS.length;
+  $('step-title').textContent = meta.title;
+  $('step-subtitle').textContent = meta.sub;
+  $('step-note').innerHTML = meta.note;
+  if (!p) return;
+
+  $('step-chips').innerHTML = chipsForStep(meta.n, p);
+  $('legend').innerHTML = legendForStep(meta.n, p);
+  $('run-info').textContent = `${p.example.name} · ${p.space.label} · 嵌入 ${p.timing.embed_seconds}s · `
+    + `HDBSCAN ${p.timing.fit_seconds}s`;
+
+  canvas.classList.toggle('static', meta.n === 3 || meta.n === 4);
+  if (meta.n === 3) drawDendrogram();
+  else if (meta.n === 4) drawCondensed();
+  else drawScatter(meta.n);
+  buildSidePanel(meta.n, p);
+}
+
+/* ------------------------------------------------------------ 散点图 */
+
+function scatterGeometry(W, H) {
+  const pad = 18;
+  const side = Math.min(W - pad * 2, H - pad * 2);
+  const ox = (W - side) / 2;
+  const oy = (H - side) / 2;
+  return { ox, oy, side };
+}
+
+function drawScatter(step) {
+  const p = state.payload;
+  const { W, H } = beginCanvas();
+  const geo = scatterGeometry(W, H);
+  const toX = (nx) => geo.ox + nx * geo.side;
+  const toY = (ny) => geo.oy + ny * geo.side;
+  state.view = { geo, toX, toY };
+
+  const points = p.points;
+  const labels = p.labels;
+  const n = points.length;
+  const dimOthers = state.selectedCluster !== null && step === 5;
+
+  // 按颜色分组，避免每个点都切一次 fillStyle
+  const groups = new Map();
+  for (let i = 0; i < n; i += 1) {
+    const key = step === 1 ? 'core' : labels[i];
+    let bucket = groups.get(key);
+    if (!bucket) { bucket = []; groups.set(key, bucket); }
+    bucket.push(i);
+  }
+
+  const dot = n > 12000 ? 1.6 : n > 3000 ? 2.2 : 3.2;
+  for (const [key, bucket] of groups) {
+    ctx.beginPath();
+    if (key === 'core') {
+      // 第 1 步：半径正比于核心距离，稠密处小、稀疏处大
+      for (const i of bucket) {
+        const r = Math.max(1, Math.min(9, 1.2 + p.core_display[i] * geo.side * 0.55));
+        ctx.moveTo(toX(points[i][0]) + r, toY(points[i][1]));
+        ctx.arc(toX(points[i][0]), toY(points[i][1]), r, 0, 6.2832);
+      }
+      ctx.fillStyle = 'rgba(120,132,158,0.42)';
+      ctx.fill();
+      continue;
+    }
+    const isNoise = key < 0;
+    ctx.fillStyle = isNoise ? 'rgba(184,191,205,0.55)' : colorOf(key);
+    if (dimOthers && state.selectedCluster !== key) ctx.globalAlpha = 0.13;
+    const size = isNoise ? dot * 0.9 : dot;
+    for (const i of bucket) {
+      ctx.fillRect(toX(points[i][0]) - size / 2, toY(points[i][1]) - size / 2, size, size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  if (step === 1) drawCoreExamples(p, geo, toX, toY);
+  if (step === 2) drawEdges(p, geo, toX, toY);
+  if (step === 5) drawOutlierMarks(p, geo, toX, toY);
+  buildHitGrid(p, toX, toY);
+}
+
+function drawCoreExamples(p, geo, toX, toY) {
+  const core = p.core_display;
+  const order = Array.from(core.keys()).sort((a, b) => core[a] - core[b]);
+  const picks = [0.3, 0.6, 0.92].map((q) => order[Math.floor(q * (order.length - 1))]);
+  const palette = ['#37b24d', '#e8590c', '#c92a2a'];
+  picks.forEach((index, k) => {
+    const cx = toX(p.points[index][0]);
+    const cy = toY(p.points[index][1]);
+    const r = core[index] * geo.side;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, 6.2832);
+    ctx.strokeStyle = palette[k];
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.6, 0, 6.2832);
+    ctx.fillStyle = palette[k];
+    ctx.fill();
+    if (r > 14) {
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillStyle = palette[k];
+      ctx.fillText(`核心距离 ${fmt(p.core[index])}`, cx + r * 0.72, cy - r * 0.72);
+    }
+  });
+}
+
+function drawEdges(p, geo, toX, toY) {
+  const edges = p.edges;
+  const [wMin, wMax] = p.edge_range;
+  const span = Math.max(wMax - wMin, 1e-9);
+  const dense = edges.length > 12000;
+  ctx.lineWidth = dense ? 0.35 : 0.7;
+  const passes = dense ? 1 : 3;
+  for (let pass = 0; pass < passes; pass += 1) {
+    ctx.beginPath();
+    for (let k = 0; k < edges.length; k += 1) {
+      const t = (edges[k][2] - wMin) / span;
+      const bucket = t < 0.34 ? 0 : t < 0.67 ? 1 : 2;
+      if (bucket !== pass) continue;
+      ctx.moveTo(toX(p.points[edges[k][0]][0]), toY(p.points[edges[k][0]][1]));
+      ctx.lineTo(toX(p.points[edges[k][1]][0]), toY(p.points[edges[k][1]][1]));
+    }
+    const alphas = [0.16, 0.28, 0.5];
+    ctx.strokeStyle = p.space.display_is_geometry
+      ? `rgba(45,55,80,${alphas[pass]})`
+      : `rgba(76,110,245,${alphas[pass]})`;
+    if (!p.space.display_is_geometry) ctx.setLineDash([3, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawOutlierMarks(p, geo, toX, toY) {
+  const scores = p.outlier_scores;
+  const top = Array.from(scores.keys())
+    .filter((i) => p.labels[i] >= 0)
+    .sort((a, b) => scores[b] - scores[a])
+    .slice(0, 12);
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#d9480f';
+  for (const i of top) {
+    ctx.beginPath();
+    ctx.arc(toX(p.points[i][0]), toY(p.points[i][1]), 6, 0, 6.2832);
+    ctx.stroke();
+  }
+}
+
+/* ------------------------------------------------------------ 命中测试 */
+
+function buildHitGrid(p, toX, toY) {
+  const cell = 14;
+  const grid = new Map();
+  for (let i = 0; i < p.points.length; i += 1) {
+    const gx = Math.floor(toX(p.points[i][0]) / cell);
+    const gy = Math.floor(toY(p.points[i][1]) / cell);
+    const key = `${gx},${gy}`;
+    let bucket = grid.get(key);
+    if (!bucket) { bucket = []; grid.set(key, bucket); }
+    bucket.push(i);
+  }
+  state.hitGrid = { grid, cell, toX, toY };
+}
+
+function hitTest(mx, my) {
+  const g = state.hitGrid;
+  if (!g) return null;
+  const p = state.payload;
+  const gx = Math.floor(mx / g.cell);
+  const gy = Math.floor(my / g.cell);
+  let best = null, bestDist = 12 * 12;
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      const bucket = g.grid.get(`${gx + dx},${gy + dy}`);
+      if (!bucket) continue;
+      for (const i of bucket) {
+        const ddx = g.toX(p.points[i][0]) - mx;
+        const ddy = g.toY(p.points[i][1]) - my;
+        const dist = ddx * ddx + ddy * ddy;
+        if (dist < bestDist) { bestDist = dist; best = i; }
+      }
+    }
+  }
+  return best;
+}
+
+/* ------------------------------------------------------------ 层次树 */
+
+function drawDendrogram() {
+  const p = state.payload;
+  const { W, H } = beginCanvas();
+  const box = { x: 62, y: 24, w: W - 84, h: H - 62 };
+  const n = p.point_count;
+  const linkage = p.linkage;
+  const maxDist = linkage.length ? linkage[linkage.length - 1][2] : 1;
+
+  const xs = new Float64Array(2 * n - 1);
+  for (let i = 0; i < n; i += 1) xs[i] = i;
+  for (let k = 0; k < linkage.length; k += 1) {
+    xs[n + k] = (xs[linkage[k][0]] + xs[linkage[k][1]]) / 2;
+  }
+  const toX = (node) => box.x + (xs[node] / Math.max(1, n - 1)) * box.w;
+  const toY = (dist) => box.y + box.h - (dist / Math.max(maxDist, 1e-9)) * box.h;
+
+  // 轴
+  ctx.strokeStyle = '#e3e7ef';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(box.x, box.y);
+  ctx.lineTo(box.x, box.y + box.h);
+  ctx.lineTo(box.x + box.w, box.y + box.h);
+  ctx.stroke();
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.fillStyle = '#6b7488';
+  for (let k = 0; k <= 4; k += 1) {
+    const dist = (maxDist * k) / 4;
+    const y = toY(dist);
+    ctx.beginPath();
+    ctx.moveTo(box.x - 4, y);
+    ctx.lineTo(box.x, y);
+    ctx.stroke();
+    ctx.fillText(fmt(dist, 2), 8, y + 3.5);
+  }
+  ctx.save();
+  ctx.translate(16, box.y + box.h / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.fillText('合并距离', 0, 0);
+  ctx.restore();
+  ctx.textAlign = 'left';
+  ctx.fillText(`叶子 ${n} 个 · 合并 ${linkage.length} 次`, box.x + box.w - 160, box.y + box.h + 18);
+
+  // 树本体
+  ctx.strokeStyle = 'rgba(70,84,112,0.55)';
+  ctx.lineWidth = n > 20000 ? 0.3 : n > 5000 ? 0.45 : 0.7;
+  ctx.beginPath();
+  for (let k = 0; k < linkage.length; k += 1) {
+    const [l, r, dist] = linkage[k];
+    const dl = l < n ? 0 : linkage[l - n][2];
+    const dr = r < n ? 0 : linkage[r - n][2];
+    const yl = toY(dl), yr = toY(dr), yc = toY(dist);
+    const xl = toX(l), xr = toX(r);
+    ctx.moveTo(xl, yl);
+    ctx.lineTo(xl, yc);
+    ctx.lineTo(xr, yc);
+    ctx.lineTo(xr, yr);
+  }
+  ctx.stroke();
+
+  // 每个被选中的簇在"出生高度"处留一个刻度
+  for (const cluster of p.clusters) {
+    if (!cluster.selected || !cluster.birth_lambda) continue;
+    const y = toY(1 / cluster.birth_lambda);
+    ctx.strokeStyle = colorOf(cluster.label);
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(box.x, y);
+    ctx.lineTo(box.x + box.w, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  state.hitGrid = null;
+  state.view = { box };
+}
+
+/* ------------------------------------------------------------ 凝聚树 */
+
+function condensedLayout(p) {
+  const n = p.point_count;
+  const c = p.condensed;
+  const maxNode = Math.max(...p.clusters.map((x) => x.node), n);
+  const children = new Map();
+  for (let i = 0; i < c.child.length; i += 1) {
+    let bucket = children.get(c.parent[i]);
+    if (!bucket) { bucket = []; children.set(c.parent[i], bucket); }
+    bucket.push(c.child[i]);
+  }
+  const xs = new Float64Array(maxNode + 1);
+  const lo = new Float64Array(maxNode + 1);
+  const hi = new Float64Array(maxNode + 1);
+  const root = Math.min(...p.clusters.map((x) => x.node));
+  let order = 0;
+  const stack = [[root, 0]];
+  while (stack.length) {
+    const [node, phase] = stack.pop();
+    if (node < n) {
+      xs[node] = order; lo[node] = order; hi[node] = order; order += 1;
+      continue;
+    }
+    const kids = children.get(node) || [];
+    if (phase === 0) {
+      stack.push([node, 1]);
+      for (let i = kids.length - 1; i >= 0; i -= 1) stack.push([kids[i], 0]);
+    } else {
+      let sum = 0, low = Infinity, high = -Infinity;
+      for (const kid of kids) {
+        sum += xs[kid];
+        low = Math.min(low, lo[kid]);
+        high = Math.max(high, hi[kid]);
+      }
+      const count = kids.length || 1;
+      xs[node] = sum / count;
+      lo[node] = low === Infinity ? xs[node] : low;
+      hi[node] = high === -Infinity ? xs[node] : high;
+    }
+  }
+  return { xs, lo, hi, root, leafCount: Math.max(order, 1) };
+}
+
+function drawCondensed() {
+  const p = state.payload;
+  const { W, H } = beginCanvas();
+  const box = { x: 62, y: 22, w: W - 84, h: H - 58 };
+  const layout = condensedLayout(p);
+  const maxLambda = Math.max(p.max_lambda, 1e-9);
+  const toX = (leaf) => box.x + (leaf / Math.max(1, layout.leafCount - 1)) * box.w;
+  const toY = (lambda) => box.y + (lambda / maxLambda) * box.h;
+
+  ctx.strokeStyle = '#e3e7ef';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(box.x, box.y);
+  ctx.lineTo(box.x, box.y + box.h);
+  ctx.stroke();
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.fillStyle = '#6b7488';
+  for (let k = 0; k <= 4; k += 1) {
+    const lam = (maxLambda * k) / 4;
+    const y = toY(lam);
+    ctx.beginPath();
+    ctx.moveTo(box.x - 4, y);
+    ctx.lineTo(box.x, y);
+    ctx.stroke();
+    ctx.fillText(fmt(lam, 2), 8, y + 3.5);
+  }
+  ctx.save();
+  ctx.translate(16, box.y + box.h / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.fillText('λ = 1/距离（越往下越紧密）', 0, 0);
+  ctx.restore();
+  ctx.textAlign = 'left';
+
+  const births = new Map();
+  for (const cluster of p.clusters) births.set(cluster.node, cluster.birth_lambda || 0);
+  const selected = new Set(p.clusters.filter((c) => c.selected).map((c) => c.node));
+
+  // 所有连接线
+  ctx.strokeStyle = 'rgba(120,132,158,0.45)';
+  ctx.lineWidth = 0.6;
+  ctx.beginPath();
+  const rows = p.condensed;
+  for (let i = 0; i < rows.child.length; i += 1) {
+    const parent = rows.parent[i];
+    const child = rows.child[i];
+    if (child < p.point_count) continue;
+    const x = toX(layout.xs[child]);
+    ctx.moveTo(x, toY(births.get(parent) || 0));
+    ctx.lineTo(x, toY(rows.lambda[i]));
+  }
+  ctx.stroke();
+
+  // 每个簇一根横向条，长度 = 成员跨度，被选中的才上色
+  const barH = p.point_count > 20000 ? 2 : 4;
+  for (const cluster of p.clusters) {
+    if (cluster.node < p.point_count) continue;
+    const y = toY(cluster.birth_lambda || 0);
+    const x0 = toX(layout.lo[cluster.node]);
+    const x1 = toX(layout.hi[cluster.node]);
+    const isSelected = selected.has(cluster.node);
+    ctx.fillStyle = isSelected ? colorOf(cluster.label) : 'rgba(150,160,180,0.4)';
+    ctx.fillRect(x0, y - barH / 2, Math.max(2, x1 - x0), isSelected ? barH + 1.5 : barH);
+    if (isSelected && x1 - x0 > 46) {
+      ctx.font = '10.5px ui-monospace, monospace';
+      ctx.fillStyle = '#3c4458';
+      ctx.fillText(`${cluster.size}`, x1 + 5, y + 3.5);
+    }
+  }
+  ctx.fillStyle = '#6b7488';
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.fillText(`候选簇 ${p.clusters.length - 1} 个 · 选中 ${p.summary.clusters} 个 · 条形长度 = 成员跨度`,
+    box.x, box.y + box.h + 20);
+  state.hitGrid = null;
+  state.view = { box };
+}
+
+/* ------------------------------------------------------------ 顶部 chips */
+
+function chipsForStep(step, p) {
+  const s = p.summary;
+  const chips = [];
+  chips.push(`<span class="chip">簇 <strong>${s.clusters}</strong></span>`);
+  chips.push(`<span class="chip${s.noise_pct > 0 ? ' warn' : ''}">噪声 <strong>${s.noise}（${s.noise_pct}%）</strong></span>`);
+  if (step === 1) chips.push(`<span class="chip">点数 <strong>${p.point_count}</strong></span>`);
+  if (step === 2) chips.push(`<span class="chip">MST <strong>${p.edges.length}</strong> 条边</span>`);
+  if (step === 4) chips.push(`<span class="chip">候选簇 <strong>${p.clusters.length - 1}</strong></span>`);
+  if (step === 6) chips.push(`<span class="chip">mcs <strong>${p.params.min_cluster_size}</strong> / ms <strong>${p.params.min_samples}</strong></span>`);
+  return chips.join('');
+}
+
+function legendForStep(step, p) {
+  if (step === 3 || step === 4) return '';
+  if (step === 1) {
+    return '<span>点的半径 = 核心距离</span><span><i style="background:#37b24d"></i>小</span>'
+      + '<span><i style="background:#e8590c"></i>中</span><span><i style="background:#c92a2a"></i>大</span>';
+  }
+  const items = [];
+  for (let i = 0; i < p.summary.clusters; i += 1) {
+    items.push(`<span><i style="background:${colorOf(i)}"></i>簇 ${i}</span>`);
+  }
+  if (p.summary.noise > 0) items.push(`<span><i style="background:${NOISE}"></i>噪声</span>`);
+  if (step === 5) items.push('<span><i style="background:#fff;border:1.5px solid #d9480f"></i>GLOSH 前 12</span>');
+  return items.join('');
+}
+
+/* ------------------------------------------------------------ 侧栏内容 */
+
+function buildSidePanel(step, p) {
+  const panel = $('side-panel');
+  if (step === 1) {
+    const core = p.core;
+    const sorted = Array.from(core).sort((a, b) => a - b);
+    const bins = histogram(sorted, 8);
+    const rows = bins.map(([lo, hi, count]) => `
+      <div class="bar-row"><span>${fmt(lo, 2)}</span>
+        <span class="bar-track"><span class="bar-fill" style="width:${(count / Math.max(...bins.map((b) => b[2]))) * 100}%"></span></span>
+        <span>${count}</span></div>`).join('');
+    panel.innerHTML = `<h3>核心距离分布</h3><div class="bars">${rows}</div>
+      <dl class="kv" style="margin-top:12px">
+        <dt>最小</dt><dd>${fmt(sorted[0])}</dd>
+        <dt>中位数</dt><dd>${fmt(sorted[Math.floor(sorted.length / 2)])}</dd>
+        <dt>最大</dt><dd>${fmt(sorted[sorted.length - 1])}</dd>
+        <dt>min_samples</dt><dd>${p.params.min_samples}</dd>
+      </dl>
+      ${p.space.display_is_geometry ? '' : '<p class="hint">当前是 10D 结果模式，圆画不出来——切到 <b>2D 教学</b> 才能看到真实的核心距离圆。</p>'}`;
+  } else if (step === 2) {
+    const [lo, hi] = p.edge_range;
+    panel.innerHTML = `<h3>最小生成树</h3>
+      <dl class="kv">
+        <dt>边数</dt><dd>${p.edges.length}</dd>
+        <dt>最短互达距离</dt><dd>${fmt(lo)}</dd>
+        <dt>最长互达距离</dt><dd>${fmt(hi)}</dd>
+        <dt>校验</dt><dd>偏差 ${p.checks.mreach_vs_mst_max_error.toExponential(1)}</dd>
+      </dl>
+      <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>
+      ${p.space.display_is_geometry ? '' : '<p class="hint">10D 模式下边是虚线：拓扑真实，长度不代表距离。</p>'}`;
+  } else if (step === 3) {
+    const maxDist = p.linkage.length ? p.linkage[p.linkage.length - 1][2] : 0;
+    const births = p.clusters.filter((c) => c.selected && c.birth_lambda)
+      .map((c) => 1 / c.birth_lambda).sort((a, b) => a - b);
+    panel.innerHTML = `<h3>层次树</h3>
+      <dl class="kv">
+        <dt>叶子</dt><dd>${p.point_count}</dd>
+        <dt>合并次数</dt><dd>${p.linkage.length}</dd>
+        <dt>树高（最长边）</dt><dd>${fmt(maxDist)}</dd>
+        <dt>簇出生高度</dt><dd>${births.length ? `${fmt(births[0])} ~ ${fmt(births[births.length - 1])}` : '—'}</dd>
+      </dl>
+      <p class="hint">虚线是每个被选中簇"出生"的高度。注意它们散落在不同高度——这正说明固定高度切一刀是不够的。</p>`;
+  } else if (step === 4) {
+    const rows = p.clusters
+      .filter((c) => c.node >= p.point_count)
+      .sort((a, b) => b.size - a.size)
+      .map((c) => {
+        const tag = c.selected
+          ? '<span class="tag ok">选中</span>'
+          : c.decision === 'merged_into_children'
+            ? '<span class="tag no">拆开</span>'
+            : '<span class="tag">吸收</span>';
+        return `<tr class="${c.selected ? 'selected' : ''}">
+          <td>${c.node}${c.selected ? ` · 簇${c.label}` : ''}</td>
+          <td>${c.size}</td><td>${fmt(c.own_stability, 1)}</td>
+          <td>${fmt(c.subtree_stability, 1)}</td><td>${tag}</td></tr>`;
+      }).join('');
+    panel.innerHTML = `<h3>候选簇与判决</h3>
+      <table class="mini"><thead><tr><th>节点</th><th>张数</th><th>自身</th><th>子树</th><th>判决</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <p class="hint" style="margin-top:10px">"子树 &gt; 自身"的簇会被拆成子簇，这就是 excess of mass 的全部逻辑。</p>`;
+  } else if (step === 5) {
+    const sel = state.selectedCluster;
+    const rows = p.clusters.filter((c) => c.selected)
+      .sort((a, b) => a.label - b.label)
+      .map((c) => `<tr class="clickable ${sel === c.label ? 'selected' : ''}" data-label="${c.label}">
+        <td><span class="tag" style="border-color:${colorOf(c.label)};color:${colorOf(c.label)}">簇 ${c.label}</span></td>
+        <td>${c.size}</td><td>${fmt(c.effective_stability, 1)}</td></tr>`).join('');
+    let detail = '';
+    if (sel !== null) {
+      const cluster = p.clusters.find((c) => c.label === sel);
+      const exemplar = p.exemplars[sel];
+      const members = [];
+      for (let i = 0; i < p.labels.length && members.length < 8; i += 1) {
+        if (p.labels[i] === sel) members.push(i);
+      }
+      detail = `<h3 style="margin-top:14px">簇 ${sel} 的样子</h3>
+        ${exemplar !== undefined ? `<img src="${thumbUrl(exemplar)}" style="width:100%;border-radius:8px;border:1px solid var(--line)">` : ''}
+        <dl class="kv" style="margin-top:8px">
+          <dt>成员</dt><dd>${cluster ? cluster.size : '—'} 张</dd>
+          <dt>稳定性</dt><dd>${cluster ? fmt(cluster.effective_stability, 1) : '—'}</dd>
+          <dt>代表图编号</dt><dd>${exemplar ?? '—'}</dd>
+        </dl>`;
+    }
+    const topOutliers = Array.from(p.outlier_scores.keys())
+      .filter((i) => p.labels[i] >= 0)
+      .sort((a, b) => p.outlier_scores[b] - p.outlier_scores[a])
+      .slice(0, 8);
+    const outlierThumbs = topOutliers.map((i) => `<figure>
+        <img src="${thumbUrl(i)}" loading="lazy" title="GLOSH ${fmt(p.outlier_scores[i])}">
+        <figcaption>${fmt(p.outlier_scores[i], 2)}</figcaption></figure>`).join('');
+    panel.innerHTML = `<h3>簇（按标签）</h3>
+      <table class="mini"><thead><tr><th>簇</th><th>张数</th><th>稳定性</th></tr></thead><tbody>${rows}</tbody></table>
+      ${detail}
+      <h3 style="margin-top:14px">GLOSH 最高的 8 张</h3>
+      <div class="thumbs">${outlierThumbs}</div>
+      <p class="hint" style="margin-top:8px">点表格里的簇可以只看这一簇；圈出来的点是簇内最孤立的成员。</p>`;
+    panel.querySelectorAll('tr[data-label]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const label = Number(row.dataset.label);
+        state.selectedCluster = state.selectedCluster === label ? null : label;
+        render();
+      });
+    });
+  } else {
+    const s = p.summary;
+    panel.innerHTML = `<h3>当前参数下的结果</h3>
+      <dl class="kv">
+        <dt>min_cluster_size</dt><dd>${p.params.min_cluster_size}</dd>
+        <dt>min_samples</dt><dd>${p.params.min_samples}</dd>
+        <dt>簇数</dt><dd>${s.clusters}</dd>
+        <dt>噪声</dt><dd>${s.noise}（${s.noise_pct}%）</dd>
+        <dt>最大簇</dt><dd>${Math.max(0, ...Object.values(s.sizes))}</dd>
+        <dt>MST</dt><dd>${p.params.approx_mst ? '近似' : '精确'}</dd>
+      </dl>
+      <p class="hint">${
+        p.point_count > 20000
+          ? `这份数据有 ${p.point_count} 个点，重算一次约 ${Math.max(1, Math.round(p.timing.fit_seconds))} 秒，所以滑块改成"松开才重算"。`
+          : '拖动滑块会立刻重算；簇的突然出现和消失，就是数据里的密度尺度。'
+      }</p>`;
+  }
+}
+
+function histogram(sortedValues, binCount) {
+  const min = sortedValues[0];
+  const max = sortedValues[sortedValues.length - 1];
+  const width = (max - min) / binCount || 1;
+  const bins = Array.from({ length: binCount }, (_, i) => [min + i * width, min + (i + 1) * width, 0]);
+  for (const value of sortedValues) {
+    const index = Math.min(binCount - 1, Math.floor((value - min) / width));
+    bins[index][2] += 1;
+  }
+  return bins;
+}
+
+/* ------------------------------------------------------------ 交互 */
+
+function bindEvents() {
+  $('example-select').addEventListener('change', (event) => {
+    state.exampleId = event.target.value;
+    state.selectedCluster = null;
+    run();
+  });
+
+  $('space-switch').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-space]');
+    if (!button || button.dataset.space === state.space) return;
+    state.space = button.dataset.space;
+    [...$('space-switch').children].forEach((b) => b.classList.toggle('active', b === button));
+    state.step = state.space === '2d' ? 1 : state.step;
+    run();
+  });
+
+  const mcs = $('mcs-slider'), ms = $('ms-slider');
+  const bigData = () => state.payload && state.payload.point_count > 20000;
+  const onInput = (which) => {
+    state[which] = Number(which === 'mcs' ? mcs.value : ms.value);
+    $(which === 'mcs' ? 'mcs-value' : 'ms-value').textContent = state[which];
+    if (bigData()) return;                    // 大数据集等松开滑块
+    clearTimeout(sliderTimer);
+    sliderTimer = setTimeout(run, 160);
+  };
+  mcs.addEventListener('input', () => onInput('mcs'));
+  ms.addEventListener('input', () => onInput('ms'));
+  mcs.addEventListener('change', () => { state.mcs = Number(mcs.value); run(); });
+  ms.addEventListener('change', () => { state.ms = Number(ms.value); run(); });
+
+  $('prev-step').addEventListener('click', () => gotoStep(state.step - 1));
+  $('next-step').addEventListener('click', () => gotoStep(state.step + 1));
+  window.addEventListener('keydown', (event) => {
+    if (event.target.tagName === 'INPUT' || event.target.tagName === 'SELECT') return;
+    if (event.key === 'ArrowRight') gotoStep(state.step + 1);
+    if (event.key === 'ArrowLeft') gotoStep(state.step - 1);
+  });
+
+  canvas.addEventListener('mousemove', (event) => {
+    if (!state.payload || state.step === 3 || state.step === 4) {
+      $('tooltip').hidden = true;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const index = hitTest(event.clientX - rect.left, event.clientY - rect.top);
+    const tooltip = $('tooltip');
+    if (index === null) { tooltip.hidden = true; return; }
+    const p = state.payload;
+    const label = p.labels[index];
+    tooltip.hidden = false;
+    tooltip.innerHTML = `<img src="${thumbUrl(index)}" alt="">
+      <div>#${index} · ${label < 0 ? '噪声' : `簇 ${label}`}</div>
+      <div>核心距离 ${fmt(p.core[index])}</div>
+      <div>成员概率 ${fmt(p.probabilities[index], 2)}</div>
+      <div>GLOSH ${fmt(p.outlier_scores[index], 2)}</div>`;
+    const x = Math.min(event.clientX - rect.left + 14, rect.width - 190);
+    const y = Math.min(event.clientY - rect.top + 14, rect.height - 130);
+    tooltip.style.left = `${Math.max(4, x)}px`;
+    tooltip.style.top = `${Math.max(4, y)}px`;
+  });
+  canvas.addEventListener('mouseleave', () => { $('tooltip').hidden = true; });
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (state.payload) render(); }, 120);
+  });
+}
+
+/* ------------------------------------------------------------ 启动 */
+
+async function boot() {
+  buildStepList();
+  bindEvents();
+  [...$('space-switch').children].forEach((b) => b.classList.toggle('active', b.dataset.space === state.space));
+  try {
+    await loadExamples();
+  } catch (err) {
+    showOverlay('无法连接后端', '请确认 python server.py 还在运行');
+    return;
+  }
+  if (!state.examples.length) {
+    showOverlay('没有可用示例', '先在终端运行 python main.py extract 生成一个示例');
+    return;
+  }
+  const example = currentExample();
+  if (example && example.count >= 500) { state.mcs = 26; state.ms = 2; }
+  else if (example) { state.mcs = Math.max(2, Math.round(example.count / 20)); state.ms = 2; }
+  syncSliderLimits();
+  run();
+}
+
+boot();
