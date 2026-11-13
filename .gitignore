@@ -13,3 +13,7 @@ models/
 # 系统杂项
 Thumbs.db
 .DS_Store
+
+# 发布用的精简目录（由 build_deploy.py 生成）
+deploy/
+.wbapp_*.genie

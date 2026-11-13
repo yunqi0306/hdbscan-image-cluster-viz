@@ -136,7 +136,11 @@ def label_mix(labels, truth, names):
 
 def _make_umap(n_components, neighbors):
     import inspect
-    import umap as umap_lib
+    try:
+        import umap as umap_lib
+    except ImportError as exc:  # 云端精简环境故意不装 umap，只靠缓存
+        raise ValueError('当前环境没有 umap-learn，且该示例缺少嵌入缓存。'
+                         '请在本地先运行：python viz.py embed --example "<示例名>"') from exc
 
     options = dict(n_components=n_components, n_neighbors=neighbors, min_dist=MIN_DIST,
                    metric=METRIC, random_state=RANDOM_STATE)

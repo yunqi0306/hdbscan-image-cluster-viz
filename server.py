@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import threading
 import traceback
 import webbrowser
@@ -134,9 +135,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    # 云端发布时平台会注入 PORT 并要求监听 0.0.0.0；本地双击运行时仍用 8765 只听本机
+    in_cloud = bool(os.environ.get('PORT'))
     parser = argparse.ArgumentParser(description='HDBSCAN 六步可视化服务')
-    parser.add_argument('--port', type=int, default=8765)
-    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=int(os.environ.get('PORT') or 8765))
+    parser.add_argument('--host', default='0.0.0.0' if in_cloud else '127.0.0.1')
     parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args()
 
@@ -144,7 +147,7 @@ def main():
     url = f'http://{args.host}:{args.port}'
     print(f'HDBSCAN 可视化已启动：{url}')
     print(f'可用示例 {len(viz.list_examples())} 个，按 Ctrl+C 停止。')
-    if not args.no_browser:
+    if not args.no_browser and not in_cloud:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
