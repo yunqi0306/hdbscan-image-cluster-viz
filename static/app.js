@@ -335,14 +335,28 @@ function drawScatter(step) {
 
 function drawCoreExamples(p, geo, toX, toY) {
   const core = p.core_display;
+  const points = p.points;
   const order = Array.from(core.keys()).sort((a, b) => core[a] - core[b]);
-  const picks = [0.3, 0.65, 0.95].map((q) => order[Math.floor(q * (order.length - 1))]);
-  const palette = ['#37b24d', '#e8590c', '#c92a2a'];
+  // 从三个分位点各取一个，但要求彼此在图上分得开，
+  // 否则三个圆会叠在同一团点上，看着像画错了。
+  const picked = [];
+  for (const q of [0.95, 0.62, 0.3]) {
+    const start = Math.floor(q * (order.length - 1));
+    let chosen = null;
+    for (let step = 0; step < order.length && chosen === null; step += 1) {
+      const index = order[(start + step) % order.length];
+      const farEnough = picked.every((other) => Math.hypot(
+        points[index][0] - points[other][0], points[index][1] - points[other][1]) > 0.16);
+      if (farEnough) chosen = index;
+    }
+    picked.push(chosen === null ? order[start] : chosen);
+  }
+  const palette = ['#c92a2a', '#e8590c', '#37b24d'];
+  const reference = core[picked[0]];
   // UMAP 把点摊得很开，核心距离按真实比例画出来只有几个像素。
   // 这里对所有圆统一放大同一个倍数（相对大小仍然真实），并在画布上标明倍数与真实数值。
-  const reference = core[picks[picks.length - 1]];
   const factor = (0.19 * geo.side) / Math.max(reference, 1e-9);
-  picks.forEach((index, k) => {
+  picked.forEach((index, k) => {
     const cx = toX(p.points[index][0]);
     const cy = toY(p.points[index][1]);
     const r = core[index] * factor;
