@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import time
 from pathlib import Path
 
@@ -78,6 +80,56 @@ def _example_dir(example_id):
 
 def load_meta(example_id):
     return json.loads((_example_dir(example_id) / 'metadata.json').read_text(encoding='utf-8'))
+
+
+def derive_labels(meta):
+    """从 metadata['images'] 的路径推断真实类别，返回 (类别名列表, 每点的类别下标)。
+
+    这些示例都是"按类别建子目录"保存的（如 imagenette/cassette_player/xxx.JPEG），
+    所以第一段路径就是类别名；扁平目录退化为文件名里第一个分隔符前的部分。
+    metadata 里没有 images 时返回空，前端会自动隐藏所有标签提示。
+    """
+    images = meta.get('images') or []
+    names, index, mapping = [], [], {}
+    for raw in images:
+        path = str(raw).replace('\\', '/')
+        if '/' in path:
+            name = path.split('/')[0]
+        else:
+            name = re.split(r'[_.]', os.path.basename(path))[0]
+        if not name:
+            name = '未命名'
+        if name not in mapping:
+            mapping[name] = len(names)
+            names.append(name)
+        index.append(mapping[name])
+    return names, index
+
+
+def label_mix(labels, truth, names):
+    """每个簇（含噪声和整体）里各种真实类别的张数与占比，按占比降序。
+
+    这是给"鼠标移到簇上"用的：不占屏幕，但随时能看这一簇是纯的还是混的。
+    """
+    labels = np.asarray(labels)
+    truth = np.asarray(truth)
+    buckets = {'all': np.ones(len(labels), dtype=bool)}
+    for value in np.unique(labels):
+        buckets[str(int(value))] = labels == value
+    mix = {}
+    for key, mask in buckets.items():
+        total = int(mask.sum())
+        if total == 0:
+            continue
+        counts = np.bincount(truth[mask], minlength=len(names))
+        order = np.argsort(counts)[::-1]
+        mix[key] = {
+            'n': total,
+            'labels': [{'name': names[idx], 'count': int(counts[idx]), 'share': round(float(counts[idx] / total), 4)}
+                       for idx in order if counts[idx] > 0],
+        }
+        mix[key]['purity'] = mix[key]['labels'][0]['share'] if mix[key]['labels'] else 0.0
+    return mix
 
 
 # ---------------------------------------------------------------- 嵌入缓存
@@ -301,6 +353,10 @@ def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
     for value, count in zip(*np.unique(labels[labels >= 0], return_counts=True)):
         sizes[str(int(value))] = int(count)
 
+    # 真实类别（来自 metadata 的目录名）：只用于 hover 提示，不参与任何计算
+    label_names, label_index = derive_labels(meta)
+    mix = label_mix(labels, label_index, label_names) if label_index else {}
+
     step1_note = ('核心距离用 NearestNeighbors 自算，并与库内 MST 边权交叉校验：'
                   f'最大偏差 {mreach_error:.2e}')
     payload = {
@@ -339,6 +395,8 @@ def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
         'probabilities': np.round(np.asarray(model.probabilities_), 5).tolist(),
         'outlier_scores': np.round(np.asarray(model.outlier_scores_), 5).tolist(),
         'exemplars': exemplars,
+        'true_labels': {'names': label_names, 'index': label_index},
+        'label_mix': mix,
         'summary': {'clusters': len(ordered_selected),
                     'noise': int((labels == -1).sum()),
                     'noise_pct': round(float((labels == -1).mean() * 100), 2),
@@ -369,6 +427,14 @@ def dump(example_id, min_cluster_size, min_samples, space):
         print(f"{item['node']:>6} {item['label']:>4} {item['size']:>6} "
               f"{item['own_stability']:>9.2f} {item['effective_stability']:>9.2f}  {item['decision']}")
     summary = payload['summary']
+    mix = payload['label_mix']
+    if mix:
+        print('\n=== 每个簇的真实类别构成（hover 提示的内容） ===')
+        for key in sorted(mix, key=lambda k: (k != 'all', int(k) if k != 'all' else -2)):
+            item = mix[key]
+            title = '整体' if key == 'all' else ('噪声' if key == '-1' else f'簇 {key}')
+            top = '、'.join(f"{x['name']} {x['share'] * 100:.0f}%" for x in item['labels'][:4])
+            print(f"{title:>6} {item['n']:>6} 张 · 纯度 {item['purity'] * 100:5.1f}% · {top}")
     print(f"\n结果：{summary['clusters']} 个簇，{summary['noise']} 个噪声点"
           f"（{summary['noise_pct']}%），规模 {summary['sizes']}")
     print(f"耗时：嵌入 {payload['timing']['embed_seconds']} 秒（新建={payload['timing']['embeddings_computed']}），"

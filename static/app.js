@@ -110,6 +110,60 @@ function thumbUrl(index) {
   return `/api/thumb/${encodeURIComponent(state.exampleId)}/${index}`;
 }
 
+/* ---- 真实类别（来自示例的目录名，只用于 hover 提示，不参与聚类计算） ---- */
+
+function trueLabelOf(index) {
+  const table = state.payload && state.payload.true_labels;
+  if (!table || !table.names || !table.names.length) return null;
+  return table.names[table.index[index]] ?? null;
+}
+
+function mixOf(key) {
+  const payload = state.payload;
+  if (!payload || !payload.label_mix) return null;
+  return payload.label_mix[String(key)] || null;
+}
+
+const MIX_LIMIT = 7;
+
+// 簇内类别构成的浮层：鼠标移上去才出现，页面上不占任何位置
+function showMix(key, event) {
+  const pop = $('mix-pop');
+  const mix = mixOf(key);
+  if (!mix || !mix.labels.length) { pop.hidden = true; return; }
+  const numeric = Number(key);
+  const isNoise = numeric === -1;
+  const head = isNoise ? NOISE : key === 'all' ? ACCENT : colorOf(numeric);
+  const title = key === 'all' ? '全部数据' : isNoise ? '噪声' : `簇 ${key}`;
+  const rows = mix.labels.slice(0, MIX_LIMIT).map((item) => `<div class="mix-row">
+      <span class="mix-name">${item.name}</span>
+      <span class="mix-track"><i class="mix-fill" style="width:${Math.max(2, item.share * 100)}%;background:${head}"></i></span>
+      <span class="mix-num">${(item.share * 100).toFixed(0)}% · ${item.count}</span>
+    </div>`).join('');
+  const rest = mix.labels.length > MIX_LIMIT
+    ? `<div class="mix-foot">另有 ${mix.labels.length - MIX_LIMIT} 个类别未列出</div>` : '';
+  pop.innerHTML = `<div class="mix-head">${title} · ${mix.n} 张</div>
+    <div class="mix-sub">纯度 ${(mix.purity * 100).toFixed(1)}% · 主类 ${mix.labels[0].name}</div>
+    ${rows}${rest}`;
+  pop.hidden = false;
+  pop.dataset.key = String(key);
+  placeMix(event);
+}
+
+function placeMix(event) {
+  const pop = $('mix-pop');
+  if (pop.hidden) return;
+  const box = pop.getBoundingClientRect();
+  const margin = 10;
+  // 贴着图例（在画布底部）时向上翻，免得浮层把图例本身盖住
+  let x = event.clientX + 16;
+  let y = event.clientY + 16;
+  if (x + box.width > window.innerWidth - margin) x = event.clientX - box.width - 16;
+  if (y + box.height > window.innerHeight - margin) y = event.clientY - box.height - 12;
+  pop.style.left = `${Math.max(margin, x)}px`;
+  pop.style.top = `${Math.max(margin, y)}px`;
+}
+
 function setStatus(text, busy = false) {
   const el = $('status');
   el.textContent = text;
@@ -266,6 +320,8 @@ function gotoStep(n) {
 function render() {
   const p = state.payload;
   const meta = STEPS[state.step - 1];
+  $('mix-pop').hidden = true;
+  $('mix-pop').dataset.key = '';
   document.querySelectorAll('#step-list button').forEach((button, index) => {
     button.classList.toggle('active', index + 1 === state.step);
     button.classList.toggle('done', index + 1 < state.step);
@@ -740,9 +796,11 @@ function legendForStep(step, p) {
   }
   const items = [];
   for (let i = 0; i < p.summary.clusters; i += 1) {
-    items.push(`<span><i style="background:${colorOf(i)}"></i>簇 ${i}</span>`);
+    items.push(`<span class="hoverable" data-mix="${i}"><i style="background:${colorOf(i)}"></i>簇 ${i}</span>`);
   }
-  if (p.summary.noise > 0) items.push(`<span><i style="background:${NOISE}"></i>噪声</span>`);
+  if (p.summary.noise > 0) {
+    items.push(`<span class="hoverable" data-mix="-1"><i style="background:${NOISE}"></i>噪声</span>`);
+  }
   if (step === 2) {
     items.push('<span><i style="background:#a0acc4"></i>簇内短边' 
       + '</span><span><i style="background:#5a78be"></i>跨簇</span>'
@@ -818,7 +876,7 @@ function buildSidePanel(step, p) {
     const sel = state.selectedCluster;
     const rows = p.clusters.filter((c) => c.selected)
       .sort((a, b) => a.label - b.label)
-      .map((c) => `<tr class="clickable ${sel === c.label ? 'selected' : ''}" data-label="${c.label}">
+      .map((c) => `<tr class="clickable ${sel === c.label ? 'selected' : ''}" data-label="${c.label}" data-mix="${c.label}">
         <td><span class="tag" style="border-color:${colorOf(c.label)};color:${colorOf(c.label)}">簇 ${c.label}</span></td>
         <td>${c.size}</td><td>${fmt(c.effective_stability, 1)}</td></tr>`).join('');
     let detail = '';
@@ -940,18 +998,37 @@ function bindEvents() {
     if (index === null) { tooltip.hidden = true; return; }
     const p = state.payload;
     const label = p.labels[index];
+    const truth = trueLabelOf(index);
+    const mix = label >= 0 ? mixOf(label) : null;
     tooltip.hidden = false;
     tooltip.innerHTML = `<img src="${thumbUrl(index)}" alt="">
       <div>#${index} · ${label < 0 ? '噪声' : `簇 ${label}`}</div>
+      ${truth ? `<div>真实标签 ${truth}</div>` : ''}
+      ${mix ? `<div>本簇纯度 ${(mix.purity * 100).toFixed(0)}% · ${mix.labels[0].name}</div>` : ''}
       <div>核心距离 ${fmt(p.core[index])}</div>
       <div>成员概率 ${fmt(p.probabilities[index], 2)}</div>
       <div>GLOSH ${fmt(p.outlier_scores[index], 2)}</div>`;
     const x = Math.min(event.clientX - rect.left + 14, rect.width - 190);
-    const y = Math.min(event.clientY - rect.top + 14, rect.height - 130);
+    const y = Math.min(event.clientY - rect.top + 14, rect.height - 165);
     tooltip.style.left = `${Math.max(4, x)}px`;
     tooltip.style.top = `${Math.max(4, y)}px`;
   });
   canvas.addEventListener('mouseleave', () => { $('tooltip').hidden = true; });
+
+  // 簇的类别构成：图例和侧栏表格里带 data-mix 的元素，hover 才显示
+  for (const host of [$('legend'), $('side-panel')]) {
+    host.addEventListener('mouseover', (event) => {
+      const target = event.target.closest('[data-mix]');
+      if (!target) { $('mix-pop').hidden = true; return; }
+      if ($('mix-pop').dataset.key === target.dataset.mix) placeMix(event);
+      else showMix(target.dataset.mix, event);
+    });
+    host.addEventListener('mousemove', (event) => {
+      if (!$('mix-pop').hidden) placeMix(event);
+    });
+    host.addEventListener('mouseleave', () => { $('mix-pop').hidden = true; });
+  }
+  window.addEventListener('scroll', () => { $('mix-pop').hidden = true; }, true);
 
   let resizeTimer = null;
   window.addEventListener('resize', () => {

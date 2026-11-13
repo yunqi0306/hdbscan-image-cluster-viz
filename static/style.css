@@ -193,6 +193,43 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .tooltip img { display: block; width: 96px; border-radius: 4px; margin-bottom: 4px; }
 
+/* 簇内真实类别的构成：只在 hover 时出现，平时不占地方 */
+.mix-pop {
+  position: fixed;
+  z-index: 30;
+  pointer-events: none;
+  background: #1b2130f5;
+  color: #fff;
+  font: 11.5px/1.5 var(--mono);
+  padding: 8px 10px 9px;
+  border-radius: 8px;
+  min-width: 196px;
+  max-width: 280px;
+  box-shadow: 0 8px 24px #1b213040;
+}
+.mix-pop[hidden] { display: none; }
+.mix-pop .mix-head { font-size: 12px; margin-bottom: 1px; }
+.mix-pop .mix-sub { color: #a8b1c4; font-size: 10.5px; margin-bottom: 6px; }
+.mix-pop .mix-row {
+  display: grid;
+  grid-template-columns: 1fr 42px 34px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+.mix-pop .mix-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mix-pop .mix-track {
+  grid-column: 2 / 3;
+  height: 7px;
+  background: #ffffff26;
+  border-radius: 4px;
+  overflow: hidden;
+  display: block;
+}
+.mix-pop .mix-fill { display: block; height: 100%; background: #7f9bff; border-radius: 4px; }
+.mix-pop .mix-num { text-align: right; color: #c9d1e2; }
+.mix-pop .mix-foot { color: #8b96ab; font-size: 10.5px; margin-top: 7px; }
+
 .overlay {
   position: absolute;
   inset: 0;
@@ -225,6 +262,7 @@ input[type="range"]::-webkit-slider-thumb {
   max-width: 92%;
 }
 .legend span { display: inline-flex; align-items: center; gap: 5px; background: #ffffffd9; padding: 2px 7px; border-radius: 999px; }
+.legend span.hoverable { cursor: help; }
 .legend i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
 
 /* ---------------------------------------------------------------- 侧栏 */
