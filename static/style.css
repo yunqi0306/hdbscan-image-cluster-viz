@@ -282,6 +282,95 @@ input[type="range"]::-webkit-slider-thumb {
 .canvas-btn:hover { border-color: var(--accent); color: var(--accent); }
 .canvas-btn[hidden] { display: none; }
 
+/* 第 2 步的 MST 生长控制条：播放/暂停、单步、进度、倍速 */
+.anim-bar {
+  position: absolute;
+  right: 14px; bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  background: #ffffffec;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: 0 3px 12px #10182818;
+  backdrop-filter: blur(4px);
+  z-index: 5;
+}
+.anim-bar[hidden] { display: none; }
+
+.anim-btn {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--text);
+  font: 11.5px/1 var(--mono);
+  padding: 6px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color .12s, color .12s, background .12s;
+}
+.anim-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.anim-btn:disabled { opacity: .38; cursor: default; }
+.anim-btn.play {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  min-width: 72px;
+  font-family: system-ui, sans-serif;
+}
+.anim-btn.play:hover:not(:disabled) { background: #3b5bdb; color: #fff; }
+.anim-btn.speed { min-width: 38px; }
+
+.anim-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 112px;
+  height: 4px;
+  border-radius: 999px;
+  background: #dfe4ee;
+  outline: none;
+  cursor: pointer;
+}
+.anim-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px #10182840;
+  cursor: pointer;
+}
+.anim-range::-moz-range-thumb {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fff;
+  cursor: pointer;
+}
+
+.anim-count {
+  font: 11px/1 var(--mono);
+  color: var(--muted);
+  min-width: 62px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.anim-hint {
+  font: 10.5px/1 var(--mono);
+  color: var(--warn);
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: max-width .18s;
+}
+.anim-hint.on { max-width: 120px; }
+
+@media (max-width: 1100px) {
+  .anim-range { width: 72px; }
+  .anim-count { display: none; }
+}
+
 .legend {
   position: absolute;
   left: 14px; bottom: 12px;

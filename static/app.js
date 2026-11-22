@@ -26,6 +26,7 @@ const STEPS = [
     note: `<h3>这一步在做什么</h3>
       <p>把每个点当成图的节点，两两之间都有一条边，边长是互达距离，然后取最小生成树（MST）。</p>
       <p>MST 只有 <code>n-1</code> 条边，却保留了全部层次信息：<b>哪些点应该先连起来</b>。</p>
+      <p class="hint">按右下角的播放键，树会按边长从小到大长出来——这就是建树的真实顺序。暂停时青色圈出的两个点，就是下一条边要连的两端。左上角同时给出当前边权 <code>w</code>、<code>λ=1/w</code> 和剩余连通分量数。</p>
       <p class="hint">注意边长的含义——一条边很长，不是因为它两端离得远，而是因为中间有稀疏带。这正是上一步"互达距离"想要的效果。</p>`,
   },
   {
@@ -71,7 +72,7 @@ const state = {
   examples: [], exampleId: null, space: '2d',
   mcs: 26, ms: 2, payload: null, step: 1,
   selectedCluster: null, hoverIndex: null, busy: false,
-  requestSeq: 0, view: null, hitGrid: null, startedAt: 0,
+  requestSeq: 0, runId: 0, view: null, hitGrid: null, startedAt: 0,
   zoom: { k: 1, tx: 0, ty: 0 },
 };
 
@@ -243,12 +244,14 @@ async function run() {
     if (seq !== state.requestSeq) return;           // 已经有更新的请求，丢弃这次结果
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     state.payload = data;
+    state.runId += 1;
     if (data.timing.embeddings_computed) {
       const item = currentExample();
       if (item) item.has_embeddings = true;
     }
     syncSliderLimits();
     state.selectedCluster = null;
+    if (state.step === 2) animEnter();      // 换了数据/参数：边数变了，动画回到完整树
     render();
     const fit = data.timing.fit_seconds;
     setStatus(`完成 · HDBSCAN ${fit.toFixed(2)}s`);
@@ -327,6 +330,9 @@ function buildStepList() {
 function gotoStep(n) {
   state.step = Math.max(1, Math.min(STEPS.length, n));
   state.selectedCluster = null;
+  // 离开第 2 步时先收起生长动画的控制条；再回来还在原来的进度上
+  if (state.step === 2) animEnter();
+  else animLeave();
   render();
 }
 
@@ -345,7 +351,7 @@ function render() {
   $('step-title').textContent = meta.title;
   $('step-subtitle').textContent = meta.sub;
   $('step-note').innerHTML = meta.note;
-  if (!p) return;
+  if (!p) { syncAnimUi(); return; }
 
   $('step-chips').innerHTML = chipsForStep(meta.n, p);
   $('legend').innerHTML = legendForStep(meta.n, p);
@@ -372,6 +378,7 @@ function render() {
   else if (meta.n === 4) drawCondensed();
   else drawScatter(meta.n);
   buildSidePanel(meta.n, p);
+  syncAnimUi();
 }
 
 /* ------------------------------------------------------------ 散点图 */
@@ -462,15 +469,10 @@ function zoomAt(mx, my, deltaY) {
   scheduleRender();
 }
 
-function drawScatter(step) {
-  const p = state.payload;
-  const { W, H } = beginCanvas();
-  const geo = scatterGeometry(W, H);
-  const zoom = state.zoom;
-  const toX = (nx) => (geo.ox + nx * geo.side) * zoom.k + zoom.tx;
-  const toY = (ny) => (geo.oy + ny * geo.side) * zoom.k + zoom.ty;
-  state.view = { geo, toX, toY, k: zoom.k };
-
+// 把点画到任意一层画布上（主画布，或动画用的离屏点层）。
+// 按颜色分组后一次性 fill，避免每个点都切一次 fillStyle。
+function paintDots(g, p, step, toX, toY, W, H, ratio) {
+  if (ratio) g.setTransform(ratio, 0, 0, ratio, 0, 0);
   const points = p.points;
   const labels = p.labels;
   const n = points.length;
@@ -478,7 +480,6 @@ function drawScatter(step) {
   const margin = 6;
   const visible = (x, y) => x >= -margin && x <= W + margin && y >= -margin && y <= H + margin;
 
-  // 按颜色分组，避免每个点都切一次 fillStyle
   const groups = new Map();
   for (let i = 0; i < n; i += 1) {
     const key = step === 1 ? 'core' : labels[i];
@@ -489,37 +490,66 @@ function drawScatter(step) {
 
   const dot = n > 12000 ? 1.6 : n > 3000 ? 2.2 : 3.2;
   // 放大后点适当变大（最多 1.8 倍），否则散开后每个点只剩一两个像素，看不出簇内密度
-  const dotScale = Math.min(1.8, 1 + Math.log2(Math.max(1, zoom.k)) * 0.28);
-  // 先画边再画点，避免密集簇内部的边把点盖住
-  if (step === 2) drawEdges(p, geo, toX, toY, { W, H });
+  const dotScale = Math.min(1.8, 1 + Math.log2(Math.max(1, state.zoom.k)) * 0.28);
+
   for (const [key, bucket] of groups) {
-    ctx.beginPath();
+    g.beginPath();
     if (key === 'core') {
       // 第 1 步：散点就是散点，固定大小。密度不再用"点的大小"表达——
       // 页面上唯一的几何量是那 3 个真实半径的虚线圆，这样就没有任何东西是"看着像几何、其实不是"。
       const size = dot * dotScale;
-      ctx.fillStyle = 'rgba(120,132,158,0.5)';
+      g.fillStyle = 'rgba(120,132,158,0.5)';
       for (const i of bucket) {
         const cx = toX(points[i][0]), cy = toY(points[i][1]);
         if (!visible(cx, cy)) continue;
-        ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
+        g.fillRect(cx - size / 2, cy - size / 2, size, size);
       }
       continue;
     }
     const isNoise = key < 0;
-    ctx.fillStyle = isNoise ? 'rgba(184,191,205,0.55)' : colorOf(key);
-    if (dimOthers && state.selectedCluster !== key) ctx.globalAlpha = 0.13;
+    g.fillStyle = isNoise ? 'rgba(184,191,205,0.55)' : colorOf(key);
+    if (dimOthers && state.selectedCluster !== key) g.globalAlpha = 0.13;
     const size = (isNoise ? dot * 0.9 : dot) * dotScale;
     for (const i of bucket) {
       const cx = toX(points[i][0]), cy = toY(points[i][1]);
       if (!visible(cx, cy)) continue;
-      ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
+      g.fillRect(cx - size / 2, cy - size / 2, size, size);
     }
-    ctx.globalAlpha = 1;
+    g.globalAlpha = 1;
+  }
+}
+
+function drawScatter(step) {
+  const p = state.payload;
+  const { W, H } = beginCanvas();
+  const geo = scatterGeometry(W, H);
+  const zoom = state.zoom;
+  const toX = (nx) => (geo.ox + nx * geo.side) * zoom.k + zoom.tx;
+  const toY = (ny) => (geo.oy + ny * geo.side) * zoom.k + zoom.ty;
+  state.view = { geo, toX, toY, k: zoom.k };
+
+  if (step === 2 && anim.active) {
+    // 生长动画：边与点各有一层离屏画布。已连的边只追加不重画，
+    // 坐标一变（缩放/平移）才整层重建，5 万条边也能逐帧播。
+    // 顺序是"点在下、边在上"：UMAP 里簇内点挨得极近，边画在点下面会整条被盖住，
+    // 那这棵树就白长给你看了。
+    const key = `${W}x${H}|${zoom.k}|${zoom.tx}|${zoom.ty}`;
+    const upto = Math.min(anim.total, Math.floor(anim.idx));
+    ctx.drawImage(animDotLayer(p, step, toX, toY, W, H, key), 0, 0, W, H);
+    ctx.drawImage(animEdgeLayer(p, toX, toY, W, H, key, upto), 0, 0, W, H);
+    drawAnimTail(p, toX, toY);
+    drawAnimPending(p, toX, toY, geo, zoom.k);
+  } else if (step === 2) {
+    // 边画在点上面：UMAP 的簇内点几乎贴在一起，边在下面会整条被盖掉
+    paintDots(ctx, p, step, toX, toY, W, H);
+    drawEdges(p, geo, toX, toY, { W, H, bold: true });
+  } else {
+    paintDots(ctx, p, step, toX, toY, W, H);
   }
 
   if (step === 1) drawCoreExamples(p, geo, toX, toY, zoom.k);
   if (step === 5) drawOutlierMarks(p, geo, toX, toY);
+  drawAnimHud(W, H, p);
   drawZoomHud(W, zoom.k);
   buildHitGrid(p, toX, toY);
 }
@@ -737,6 +767,22 @@ function drawCoreExamples(p, geo, toX, toY, zoomK = 1) {
   ctx.fillText(note, 13, 17);
 }
 
+// 三档颜色：簇内短边浅灰、跨簇中边蓝、稀疏带长边橙。
+// 长边=互达距离被拉长的桥，正是噪声被隔离的地方，必须让它跳出来。
+const EDGE_STYLES = [
+  { color: 'rgba(160,172,196,0.75)', width: 0.6 },
+  { color: 'rgba(90,120,190,0.8)', width: 1.0 },
+  { color: 'rgba(232,89,12,0.92)', width: 1.8 },
+];
+
+// 第 2 步专用：UMAP 里簇内 MST 边只有一两个像素长，按上面的细线画等于看不见。
+// 线宽是显示量（不歪曲任何距离），加粗加深之后，"树在长出来"才真的看得见。
+const EDGE_STYLES_BOLD = [
+  { color: 'rgba(88,99,122,0.85)', width: 1.25 },
+  { color: 'rgba(58,92,168,0.92)', width: 1.55 },
+  { color: 'rgba(232,89,12,0.95)', width: 2.2 },
+];
+
 function drawEdges(p, geo, toX, toY, cull) {
   const edges = p.edges;
   const [wMin, wMax] = p.edge_range;
@@ -749,13 +795,7 @@ function drawEdges(p, geo, toX, toY, cull) {
     const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
     return !(maxX < -6 || minX > cull.W + 6 || maxY < -6 || minY > cull.H + 6);
   };
-  // 三档颜色：簇内短边浅灰、跨簇中边蓝、稀疏带长边橙。
-  // 长边=互达距离被拉长的桥，正是噪声被隔离的地方，必须让它跳出来。
-  const styles = [
-    { color: 'rgba(160,172,196,0.75)', width: 0.6 },
-    { color: 'rgba(90,120,190,0.8)', width: 1.0 },
-    { color: 'rgba(232,89,12,0.92)', width: 1.8 },
-  ];
+  const styles = cull && cull.bold ? EDGE_STYLES_BOLD : EDGE_STYLES;
   for (let pass = 0; pass < styles.length; pass += 1) {
     ctx.beginPath();
     for (let k = 0; k < edges.length; k += 1) {
@@ -773,6 +813,376 @@ function drawEdges(p, geo, toX, toY, cull) {
     ctx.stroke();
     ctx.setLineDash([]);
   }
+}
+
+/* ------------------------------------------------------------ 第 2 步：MST 生长动画
+
+   HDBSCAN 建 MST 就是按互达距离从小到大接边，所以"生长"用的就是这个顺序，
+   不是另编一套叙事。已连的边缓存在离屏画布上：每帧只追加新增的那几条，
+   缩放/平移才整层重建，5 万条边也能逐帧播。 */
+
+const anim = {
+  active: false,          // 停在中间或正在播（= 不画完整树）
+  playing: false,
+  idx: 0,                 // 已连边数，浮点（播放时按帧累积）
+  total: 0,
+  speed: 1,
+  baseMs: 7000,           // 完整播一遍的基准时长
+  runId: -1,              // 对应 state.runId：换数据/换参数才重置进度
+  raf: 0,
+  lastTs: 0,
+  hintTimer: 0,
+  edge: { canvas: null, ctx: null, key: '', idx: 0 },
+  dots: { canvas: null, key: '' },
+};
+const SPEEDS = [0.5, 1, 2];
+const ANIM_CYAN = '#0ea5e9';
+
+// 边必须按互达距离升序长出来——这就是 HDBSCAN 建 MST 的顺序。
+// 库输出的 MST 通常已经升序，这里校验一次；顺序不对就建索引表，
+// 只改变"看的顺序"，不改变任何一条边的权重。
+function animOrder(p) {
+  if (p._orderChecked) return p._order;
+  p._orderChecked = true;
+  const edges = p.edges;
+  let sorted = true;
+  for (let i = 1; i < edges.length; i += 1) {
+    if (edges[i][2] < edges[i - 1][2]) { sorted = false; break; }
+  }
+  if (sorted) { p._order = null; return null; }
+  const order = new Int32Array(edges.length);
+  for (let i = 0; i < edges.length; i += 1) order[i] = i;
+  order.sort((a, b) => edges[a][2] - edges[b][2]);
+  p._order = order;
+  return order;
+}
+
+function edgeAt(p, k) {
+  const order = animOrder(p);
+  return p.edges[order ? order[k] : k];
+}
+
+// 每接上一条边，连通分量就少一个；从 n 走到 1 的过程，
+// 就是单链接层次树长出来的过程——第 3 步的纵轴 λ 也在这里出现。
+function animComponents(p) {
+  if (p._components) return p._components;
+  const n = p.point_count;
+  const total = p.edges.length;
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i += 1) parent[i] = i;
+  const find = (x) => {
+    let root = x;
+    while (parent[root] !== root) root = parent[root];
+    while (parent[x] !== root) { const next = parent[x]; parent[x] = root; x = next; }
+    return root;
+  };
+  const out = new Int32Array(total + 1);
+  let count = n;
+  out[0] = count;
+  for (let k = 0; k < total; k += 1) {
+    const e = edgeAt(p, k);
+    const ra = find(e[0]), rb = find(e[1]);
+    if (ra !== rb) { parent[ra] = rb; count -= 1; }
+    out[k + 1] = count;
+  }
+  p._components = out;
+  return out;
+}
+
+function edgeBucket(p, w) {
+  const [lo, hi] = p.edge_range;
+  const t = (w - lo) / Math.max(hi - lo, 1e-9);
+  return t < 0.45 ? 0 : t < 0.8 ? 1 : 2;
+}
+
+// 把第 [from, to) 条边画到 g 上（g 可以是离屏层，所以坐标要按设备像素缩放）
+function paintEdgeSlice(g, p, toX, toY, W, H, from, to, ratio) {
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const dense = p.edges.length > 12000;
+  const styles = EDGE_STYLES_BOLD;
+  for (let pass = 0; pass < styles.length; pass += 1) {
+    g.beginPath();
+    for (let k = from; k < to; k += 1) {
+      const e = edgeAt(p, k);
+      if (edgeBucket(p, e[2]) !== pass) continue;
+      const x1 = toX(p.points[e[0]][0]), y1 = toY(p.points[e[0]][1]);
+      const x2 = toX(p.points[e[1]][0]), y2 = toY(p.points[e[1]][1]);
+      // 两端都落在画面同一侧之外，这条边不可能穿过画布
+      if ((x1 < -6 && x2 < -6) || (x1 > W + 6 && x2 > W + 6)) continue;
+      if ((y1 < -6 && y2 < -6) || (y1 > H + 6 && y2 > H + 6)) continue;
+      g.moveTo(x1, y1);
+      g.lineTo(x2, y2);
+    }
+    g.strokeStyle = styles[pass].color;
+    g.lineWidth = dense ? styles[pass].width * 0.7 : styles[pass].width;
+    g.stroke();
+  }
+}
+
+// 边层：只追加新长出来的边；倒退或换视角才整层重建
+function animEdgeLayer(p, toX, toY, W, H, key, upto) {
+  const layer = anim.edge;
+  const ratio = dpr();
+  const pw = Math.round(W * ratio), ph = Math.round(H * ratio);
+  if (!layer.canvas) {
+    layer.canvas = document.createElement('canvas');
+    layer.ctx = layer.canvas.getContext('2d');
+  }
+  if (layer.canvas.width !== pw || layer.canvas.height !== ph) {
+    layer.canvas.width = pw;
+    layer.canvas.height = ph;
+    layer.key = '';
+    layer.idx = 0;
+  }
+  if (layer.key !== key) {
+    layer.key = key;
+    layer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    layer.ctx.clearRect(0, 0, pw, ph);
+    layer.idx = 0;
+  }
+  if (upto < layer.idx) {              // 回退或拖进度条
+    layer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    layer.ctx.clearRect(0, 0, pw, ph);
+    layer.idx = 0;
+  }
+  if (upto > layer.idx) {
+    paintEdgeSlice(layer.ctx, p, toX, toY, W, H, layer.idx, upto, ratio);
+    layer.idx = upto;
+  }
+  return layer.canvas;
+}
+
+// 点层：坐标不变就只画一次。5 万个点每帧重画会掉帧，这一层是它不掉帧的原因。
+function animDotLayer(p, step, toX, toY, W, H, key) {
+  const layer = anim.dots;
+  const ratio = dpr();
+  const pw = Math.round(W * ratio), ph = Math.round(H * ratio);
+  if (!layer.canvas) layer.canvas = document.createElement('canvas');
+  if (layer.key !== key) {
+    if (layer.canvas.width !== pw || layer.canvas.height !== ph) {
+      layer.canvas.width = pw;
+      layer.canvas.height = ph;
+    }
+    const g = layer.canvas.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, pw, ph);
+    paintDots(g, p, step, toX, toY, W, H, ratio);
+    layer.key = key;
+  }
+  return layer.canvas;
+}
+
+// 刚接上的那条边用青色描一遍。簇内边只有一两个像素，光加粗还是看不出"正在连哪"，
+// 这条会跟着进度往前走的亮线就是眼睛的落点。它不进缓存，每帧只画一条，成本可以忽略。
+function drawAnimTail(p, toX, toY) {
+  const k = Math.min(anim.total, Math.floor(anim.idx));
+  if (k <= 0) return;
+  const e = edgeAt(p, k - 1);
+  const x1 = toX(p.points[e[0]][0]), y1 = toY(p.points[e[0]][1]);
+  const x2 = toX(p.points[e[1]][0]), y2 = toY(p.points[e[1]][1]);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.strokeStyle = 'rgba(14,165,233,0.85)';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+  for (const [x, y] of [[x1, y1], [x2, y2]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, 2.4, 0, 6.2832);
+    ctx.fillStyle = ANIM_CYAN;
+    ctx.fill();
+  }
+}
+
+// 暂停时标出"下一条要连的是哪两个点"：亮青色双环，外加它们各自的核心距离小圆。
+// 只标点、不画预告线——线一画，"接下来这条是桥"的悬念就没了。
+function drawAnimPending(p, toX, toY, geo, zoomK) {
+  if (!anim.active || anim.playing) return;
+  const k = Math.floor(anim.idx);
+  if (k >= anim.total) return;
+  const e = edgeAt(p, k);
+  for (const index of [e[0], e[1]]) {
+    const x = toX(p.points[index][0]), y = toY(p.points[index][1]);
+    const r = p.core_display[index] * geo.side * zoomK;
+    if (r > 1.5) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, 6.2832);
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = 'rgba(14,165,233,0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, 9, 0, 6.2832);
+    ctx.fillStyle = 'rgba(14,165,233,0.14)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, 5.5, 0, 6.2832);
+    ctx.strokeStyle = ANIM_CYAN;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  }
+}
+
+// 左上角读数：已连几条、当前这条边的互达距离与 λ、还剩几个连通分量
+function drawAnimHud(W, H, p) {
+  if (!anim.active) return;
+  const k = Math.min(anim.total, Math.floor(anim.idx));
+  const parts = [`已连 ${k}/${anim.total}`];
+  if (k > 0) {
+    const w = edgeAt(p, k - 1)[2];
+    parts.push(`w=${fmt(w, 3)}`);
+    parts.push(`λ=${fmt(1 / Math.max(w, 1e-9), 2)}`);
+  }
+  parts.push(`组件 ${animComponents(p)[k]}`);
+  if (anim.playing) parts.push(`${anim.speed}×`);
+  const text = parts.join(' · ');
+  ctx.font = '11px ui-monospace, monospace';
+  const tw = ctx.measureText(text).width;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillRect(6, 4, tw + 16, 20);
+  ctx.fillStyle = '#2f3a52';
+  ctx.fillText(text, 13, 18);
+}
+
+/* ---- 控制条 ---- */
+
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+function showAnimHint(text) {
+  const el = $('anim-hint');
+  el.textContent = text;
+  el.classList.add('on');
+  clearTimeout(anim.hintTimer);
+  anim.hintTimer = setTimeout(() => el.classList.remove('on'), 1800);
+}
+
+function hideAnimHint() {
+  clearTimeout(anim.hintTimer);
+  $('anim-hint').classList.remove('on');
+}
+
+function syncAnimUi() {
+  const bar = $('anim-bar');
+  const show = state.step === 2 && !!state.payload && anim.total > 0;
+  bar.hidden = !show;
+  if (!show) return;
+  const done = anim.idx >= anim.total - 1e-9;
+  setText($('anim-play'), anim.playing ? '‖ 暂停' : done ? '↻ 重播' : '▶ 播放');
+  $('anim-prev').disabled = anim.idx <= 1e-9;
+  $('anim-next').disabled = done;
+  setText($('anim-count'), `${Math.floor(anim.idx)} / ${anim.total}`);
+  setText($('anim-speed'), `${anim.speed}×`);
+  const range = $('anim-range');
+  const pos = String(Math.round((anim.idx / Math.max(1, anim.total)) * 1000));
+  if (range.value !== pos) range.value = pos;
+}
+
+// 进入第 2 步：换过数据/参数就回到完整树，否则保留上次停的位置
+function animEnter() {
+  const p = state.payload;
+  if (!p) return;
+  if (anim.runId !== state.runId) {
+    anim.runId = state.runId;
+    anim.total = p.edges.length;
+    anim.idx = anim.total;
+    anim.active = false;
+    // 5 万点时每条边都要占一帧，基准时长拉长到 12 秒，否则看起来就是刷屏
+    anim.baseMs = p.point_count > 20000 ? 12000 : 7000;
+    anim.edge.key = '';
+    anim.dots.key = '';
+  }
+  anim.playing = false;
+  anim.lastTs = 0;
+  cancelAnimationFrame(anim.raf);
+  syncAnimUi();
+}
+
+function animLeave() {
+  anim.playing = false;
+  anim.lastTs = 0;
+  cancelAnimationFrame(anim.raf);
+  anim.edge.key = '';
+  anim.dots.key = '';
+  hideAnimHint();
+}
+
+function animToggle() {
+  if (state.step !== 2 || !state.payload) return;
+  if (anim.playing) { animPause(); return; }
+  if (anim.idx >= anim.total - 1e-9) anim.idx = 0;   // 播完了：从头再来
+  anim.active = true;
+  anim.playing = true;
+  anim.lastTs = 0;
+  syncAnimUi();
+  cancelAnimationFrame(anim.raf);
+  drawScatter(2);                                    // 立刻清成空画面，别等下一帧
+  anim.raf = requestAnimationFrame(animTick);
+}
+
+function animPause(reason, redraw = true) {
+  if (!anim.playing) return;
+  anim.playing = false;
+  anim.lastTs = 0;
+  cancelAnimationFrame(anim.raf);
+  if (reason) showAnimHint(reason);
+  if (redraw) render();
+}
+
+// 上一步 / 下一步：暂停 + 精确地退/进一条边。
+// 播放中按它也成立——语义是"先停住，再走这一条"，不用先点暂停。
+function animStepBy(delta) {
+  if (state.step !== 2 || !state.payload) return;
+  if (anim.playing) {
+    anim.playing = false;
+    anim.lastTs = 0;
+    cancelAnimationFrame(anim.raf);
+  }
+  anim.active = true;
+  anim.idx = delta > 0
+    ? Math.min(anim.total, Math.floor(anim.idx) + 1)
+    : Math.max(0, Math.ceil(anim.idx) - 1);
+  render();
+}
+
+function animSeek(ratio) {
+  if (state.step !== 2 || !state.payload) return;
+  anim.playing = false;
+  anim.lastTs = 0;
+  cancelAnimationFrame(anim.raf);
+  anim.active = true;
+  anim.idx = Math.max(0, Math.min(1, ratio)) * anim.total;
+  syncAnimUi();
+  scheduleRender();                                  // 拖动时每帧最多重画一次
+}
+
+function animCycleSpeed() {
+  anim.speed = SPEEDS[(SPEEDS.indexOf(anim.speed) + 1) % SPEEDS.length];
+  anim.lastTs = 0;                                   // 换速不要跳一大步
+  syncAnimUi();
+}
+
+function animTick(ts) {
+  if (!anim.playing) return;
+  const p = state.payload;
+  if (!p || state.step !== 2) { anim.playing = false; return; }
+  if (!anim.lastTs) anim.lastTs = ts;
+  const dt = Math.min(80, ts - anim.lastTs);         // 切走标签页再回来，别一步跳完
+  anim.lastTs = ts;
+  const per = anim.baseMs / Math.max(1, anim.total); // 每条边约多少毫秒
+  anim.idx = Math.min(anim.total, anim.idx + (dt / per) * anim.speed);
+  drawScatter(2);                                    // 只重画画布，不动侧栏，hover 也不打断
+  syncAnimUi();
+  if (anim.idx >= anim.total) {
+    anim.playing = false;
+    anim.lastTs = 0;
+    render();                                        // 收尾：完整树 + 侧栏
+    return;
+  }
+  anim.raf = requestAnimationFrame(animTick);
 }
 
 function drawOutlierMarks(p, geo, toX, toY) {
@@ -793,9 +1203,13 @@ function drawOutlierMarks(p, geo, toX, toY) {
 /* ------------------------------------------------------------ 命中测试 */
 
 function buildHitGrid(p, toX, toY) {
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  // 动画每帧都会走到这里：坐标没变就不必把几万个点重新塞一遍网格
+  const sig = `${W}x${H}|${state.zoom.k}|${state.zoom.tx}|${state.zoom.ty}`;
+  const old = state.hitGrid;
+  if (old && old.sig === sig && old.payload === p) return;
   const cell = 14;
   const grid = new Map();
-  const W = canvas.clientWidth, H = canvas.clientHeight;
   for (let i = 0; i < p.points.length; i += 1) {
     const x = toX(p.points[i][0]);
     const y = toY(p.points[i][1]);
@@ -808,7 +1222,7 @@ function buildHitGrid(p, toX, toY) {
     if (!bucket) { bucket = []; grid.set(key, bucket); }
     bucket.push(i);
   }
-  state.hitGrid = { grid, cell, toX, toY };
+  state.hitGrid = { grid, cell, toX, toY, sig, payload: p };
 }
 
 function hitTest(mx, my) {
@@ -1130,12 +1544,13 @@ function buildSidePanel(step, p) {
     const [lo, hi] = p.edge_range;
     panel.innerHTML = `<h3>最小生成树</h3>
       <dl class="kv">
-        <dt>边数</dt><dd>${p.edges.length}</dd>
+        <dt>边数</dt><dd>${p.edges.length}（n−1）</dd>
         <dt>最短互达距离</dt><dd>${fmt(lo)}</dd>
         <dt>最长互达距离</dt><dd>${fmt(hi)}</dd>
         <dt>校验</dt><dd>偏差 ${p.checks.mreach_vs_mst_max_error.toExponential(1)}</dd>
       </dl>
-      <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>`;
+      <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>
+      <p class="hint">右下角可以播放：边按互达距离从小到大长出来，这就是建树的真实顺序。空格播放/暂停，<b>N</b> 下一条、<b>B</b> 上一条，进度条能拖到任意位置。</p>`;
   } else if (step === 3) {
     const maxDist = p.linkage.length ? p.linkage[p.linkage.length - 1][2] : 0;
     const births = p.clusters.filter((c) => c.selected && c.birth_lambda)
@@ -1272,8 +1687,13 @@ function bindEvents() {
   $('next-step').addEventListener('click', () => gotoStep(state.step + 1));
   window.addEventListener('keydown', (event) => {
     if (event.target.tagName === 'INPUT' || event.target.tagName === 'SELECT') return;
-    if (event.key === 'ArrowRight') gotoStep(state.step + 1);
-    if (event.key === 'ArrowLeft') gotoStep(state.step - 1);
+    if (event.key === 'ArrowRight') { gotoStep(state.step + 1); return; }
+    if (event.key === 'ArrowLeft') { gotoStep(state.step - 1); return; }
+    // 第 2 步的生长动画：空格播放/暂停，N 下一条，B 上一条
+    if (state.step !== 2 || !state.payload) return;
+    if (event.key === ' ') { event.preventDefault(); animToggle(); }
+    else if (event.key === 'n' || event.key === 'N') { event.preventDefault(); animStepBy(1); }
+    else if (event.key === 'b' || event.key === 'B') { event.preventDefault(); animStepBy(-1); }
   });
 
   canvas.addEventListener('mousemove', (event) => {
@@ -1325,6 +1745,8 @@ function bindEvents() {
   canvas.addEventListener('wheel', (event) => {
     if (!zoomable()) return;
     event.preventDefault();
+    // 边播边缩放容易晃眼：一缩放就自动暂停，并说明原因
+    if (anim.playing) animPause('缩放 · 已暂停', false);
     const rect = canvas.getBoundingClientRect();
     zoomAt(event.clientX - rect.left, event.clientY - rect.top, event.deltaY);
     $('tooltip').hidden = true;
@@ -1353,10 +1775,20 @@ function bindEvents() {
   });
   canvas.addEventListener('dblclick', () => {
     if (!zoomable() || state.zoom.k <= 1.001) return;
+    animPause(null, false);
     resetZoom();
     render();
   });
   $('focus-core').addEventListener('click', () => { focusLargestCore(); });
+
+  // ---- 第 2 步的生长动画控制条
+  $('anim-play').addEventListener('click', () => animToggle());
+  $('anim-prev').addEventListener('click', () => animStepBy(-1));
+  $('anim-next').addEventListener('click', () => animStepBy(1));
+  $('anim-speed').addEventListener('click', () => animCycleSpeed());
+  $('anim-range').addEventListener('input', (event) => {
+    animSeek(Number(event.target.value) / 1000);
+  });
 
   // 簇的类别构成：图例和侧栏表格里带 data-mix 的元素，hover 才显示
   for (const host of [$('legend'), $('side-panel')]) {

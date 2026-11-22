@@ -49,6 +49,16 @@
       <canvas id="viz"></canvas>
       <canvas id="hover-layer"></canvas>
       <button class="canvas-btn" id="focus-core" type="button" hidden>放大到最大圆</button>
+      <div class="anim-bar" id="anim-bar" hidden>
+        <button class="anim-btn" id="anim-prev" type="button" title="回退一条边（B）">|◀</button>
+        <button class="anim-btn play" id="anim-play" type="button" title="播放 / 暂停（空格）">▶ 播放</button>
+        <button class="anim-btn" id="anim-next" type="button" title="前进一条边（N）">▶|</button>
+        <input class="anim-range" id="anim-range" type="range" min="0" max="1000" step="1" value="1000"
+               title="拖动跳到任意进度">
+        <span class="anim-count" id="anim-count">0 / 0</span>
+        <button class="anim-btn speed" id="anim-speed" type="button" title="切换倍速">1×</button>
+        <span class="anim-hint" id="anim-hint"></span>
+      </div>
       <div class="tooltip" id="tooltip" hidden></div>
       <div class="overlay" id="overlay" hidden>
         <div class="overlay-card">
