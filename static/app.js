@@ -265,6 +265,7 @@ async function run() {
     syncSliderLimits();
     state.selectedCluster = null;
     state.showFinalColors = false;
+    stepViews.clear();                      // 结果变了，各步记下的视野一起作废
     if (state.step === 2) animEnter();      // 换了数据/参数：边数变了，动画回到完整树
     render();
     const fit = data.timing.fit_seconds;
@@ -342,11 +343,20 @@ function buildStepList() {
 }
 
 function gotoStep(n) {
-  state.step = Math.max(1, Math.min(STEPS.length, n));
+  const next = Math.max(1, Math.min(STEPS.length, n));
+  if (next === state.step) return;               // 点当前这一步不算切换，别把现场重置掉
+  const leavingB = state.step === 2;
+  saveStepView(state.step);                      // 记下离开那一步的视野
+  state.step = next;
   state.selectedCluster = null;
-  // 离开第 2 步时先收起生长动画的控制条；再回来还在原来的进度上
-  if (state.step === 2) animEnter();
-  else animLeave();
+  if (next === 2) {
+    // 第一次进第 2 步：从整幅树看起（不继承第 1 步放大到某个圆上的视野）；
+    // 从别的步骤切回来：视野和动画进度都接着上次
+    if (!restoreStepView(2)) resetZoom();
+    animEnter();
+  } else if (leavingB) {
+    animLeave();                                 // 收起控制条，同时存下第 2 步的现场
+  }
   render();
 }
 
@@ -369,7 +379,6 @@ function render() {
 
   $('step-chips').innerHTML = chipsForStep(meta.n, p);
   $('legend').innerHTML = legendForStep(meta.n, p);
-  refreshLegendH();
   // 「回看」只属于第 2 步：其余步骤的颜色本来就是那一步算出来的，不需要借
   const reveal = $('reveal-colors');
   reveal.hidden = meta.n !== 2;
@@ -416,6 +425,25 @@ function scatterGeometry(W, H) {
 /* ---- 缩放与平移（只作用于散点图：第 1/2/5/6 步） ---- */
 
 function resetZoom() { state.zoom = { k: 1, tx: 0, ty: 0 }; }
+
+// 每一步各自记一份视野：从第 1 步放大盯着某个圆，切到第 5 步不该还停在那个圆上；
+// 反过来，从第 3 步切回第 2 步，看到的就是离开时那一屏。第 3/4 步是树形图，不参与缩放。
+const stepViews = new Map();
+
+function saveStepView(step) {
+  if (!state.payload || step === 3 || step === 4) return;
+  stepViews.set(step, { k: state.zoom.k, tx: state.zoom.tx, ty: state.zoom.ty });
+}
+
+function restoreStepView(step) {
+  const view = stepViews.get(step);
+  if (!view) return false;
+  state.zoom.k = view.k;
+  state.zoom.tx = view.tx;
+  state.zoom.ty = view.ty;
+  clampZoom();                                   // 窗口尺寸变了也能压回合法范围
+  return true;
+}
 
 // 限制平移范围，保证画布上始终还能看到一部分内容，不会"划丢了"
 function clampZoom() {
@@ -584,14 +612,13 @@ function drawScatter(step) {
   if (step === 5) drawOutlierMarks(p, geo, toX, toY);
   drawAnimHud(W, H, p);
   drawZoomHud(W, zoom.k);
-  drawNavigator(p, W, H, geo, zoom);
   buildHitGrid(p, toX, toY);
 }
 
 // 右上角的缩放状态：滚轮缩放、拖动平移、双击复位
 function drawZoomHud(W, k) {
   const text = k > 1.001
-    ? `缩放 ×${k.toFixed(1)} · 拖动 / 缩略图 · 双击复位`
+    ? `缩放 ×${k.toFixed(1)} · 拖动平移 · 双击复位`
     : '滚轮缩放看簇内结构';
   ctx.font = '10.5px ui-monospace, monospace';
   const width = ctx.measureText(text).width;
@@ -603,141 +630,6 @@ function drawZoomHud(W, k) {
   ctx.textAlign = 'right';
   ctx.fillText(text, W - 16, top + 13);
   ctx.textAlign = 'left';
-}
-
-/* ---- 缩略导航图：整片点云的俯视图 + 当前视野框 ----
-   放大之后一个视野只有数据方框的 1/40，靠拖动平移要走几十屏才够到底部，
-   画面上还看不到自己走到哪了。这张小图同时回答两个问题：我在哪、怎么跳过去。 */
-
-function roundRect(g, x, y, w, h, r) {
-  g.beginPath();
-  g.moveTo(x + r, y);
-  g.lineTo(x + w - r, y);
-  g.quadraticCurveTo(x + w, y, x + w, y + r);
-  g.lineTo(x + w, y + h - r);
-  g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  g.lineTo(x + r, y + h);
-  g.quadraticCurveTo(x, y + h, x, y + h - r);
-  g.lineTo(x, y + r);
-  g.quadraticCurveTo(x, y, x + r, y);
-  g.closePath();
-}
-
-// 卡片位置固定在左下角、图例上方；缩放 ×1 时不需要它，所以只在放大后出现
-// （图例高度只在每次 render 里量一次，别让 mousemove 每次都触发排版）
-let legendH = 22;
-function refreshLegendH() {
-  const el = $('legend');
-  legendH = el && !el.hidden ? el.offsetHeight : 22;
-}
-
-function navBox(W, H) {
-  const side = Math.max(92, Math.min(132, Math.round(Math.min(W, H) * 0.22)));
-  const w = side + 16;
-  const h = side + 40;                       // 留出底部两行说明文字
-  return { x: 14, y: H - 12 - legendH - 8 - h, w, h, side };
-}
-
-function navInner(box) {
-  return { x: box.x + 8, y: box.y + 8, side: box.side };
-}
-
-// 缩略点云只和"点位 + 尺寸"有关，画一次存起来，之后每帧只贴图
-function overviewBitmap(p, side) {
-  const ratio = dpr();
-  const px = Math.max(1, Math.round(side * ratio));
-  if (p._navBitmap && p._navBitmap.side === px) return p._navBitmap.canvas;
-  const layer = document.createElement('canvas');
-  layer.width = px;
-  layer.height = px;
-  const g = layer.getContext('2d');
-  g.fillStyle = '#fbfcfe';
-  g.fillRect(0, 0, px, px);
-  const n = p.points.length;
-  const size = n > 20000 ? Math.max(1, ratio) : Math.max(1.5, ratio * 1.3);
-  g.fillStyle = 'rgba(86,100,126,0.8)';
-  for (let i = 0; i < n; i += 1) {
-    g.fillRect(p.points[i][0] * px - size / 2, p.points[i][1] * px - size / 2, size, size);
-  }
-  p._navBitmap = { side: px, canvas: layer };
-  return layer;
-}
-
-// 当前视野换算成数据坐标（0..1），再落到缩略图上
-function navViewport(W, H, geo) {
-  const z = state.zoom;
-  const nx0 = ((0 - z.tx) / z.k - geo.ox) / geo.side;
-  const nx1 = ((W - z.tx) / z.k - geo.ox) / geo.side;
-  const ny0 = ((0 - z.ty) / z.k - geo.oy) / geo.side;
-  const ny1 = ((H - z.ty) / z.k - geo.oy) / geo.side;
-  const c = (v) => Math.max(0, Math.min(1, v));
-  return { x0: c(nx0), y0: c(ny0), x1: c(nx1), y1: c(ny1) };
-}
-
-function drawNavigator(p, W, H, geo, zoom) {
-  if (zoom.k <= 1.001) return;
-  const box = navBox(W, H);
-  const inner = navInner(box);
-  const vp = navViewport(W, H, geo);
-  const rx = inner.x + vp.x0 * inner.side;
-  const ry = inner.y + vp.y0 * inner.side;
-  const rw = Math.max(4, (vp.x1 - vp.x0) * inner.side);
-  const rh = Math.max(4, (vp.y1 - vp.y0) * inner.side);
-
-  ctx.save();
-  ctx.beginPath();
-  roundRect(ctx, box.x, box.y, box.w, box.h, 9);
-  ctx.fillStyle = 'rgba(255,255,255,0.95)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(207,214,228,0.95)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.drawImage(overviewBitmap(p, inner.side), inner.x, inner.y, inner.side, inner.side);
-
-  // 视野之外压一层浅色，亮的那块就是此刻屏幕上的范围
-  ctx.beginPath();
-  ctx.rect(inner.x, inner.y, inner.side, inner.side);
-  ctx.rect(rx, ry, rw, rh);
-  ctx.fillStyle = 'rgba(150,162,188,0.24)';
-  ctx.fill('evenodd');
-
-  // 白描边垫底 + 主色描边，深浅背景下都能看清
-  ctx.beginPath();
-  ctx.rect(rx, ry, rw, rh);
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.rect(rx, ry, rw, rh);
-  ctx.strokeStyle = ACCENT;
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-
-  // 说明文字：答辩时观众看屏幕，不解释这一块是什么就白画了。
-  // 一行放不下（中文字宽是拉丁字符的两倍），拆成两行。
-  const cx = box.x + box.w / 2;
-  ctx.font = '9.5px ui-monospace, monospace';
-  ctx.fillStyle = '#8b96ab';
-  ctx.textAlign = 'center';
-  ctx.fillText('亮框 = 当前视野', cx, box.y + box.h - 20);
-  ctx.fillText('点一下跳过去', cx, box.y + box.h - 8);
-  ctx.textAlign = 'left';
-  ctx.restore();
-}
-
-// 命中判断：返回点击处对应的数据坐标，供"点一下跳过去"用
-function navHit(mx, my) {
-  const p = state.payload;
-  if (!p || state.zoom.k <= 1.001) return null;
-  const W = canvas.clientWidth, H = canvas.clientHeight;
-  const box = navBox(W, H);
-  if (mx < box.x || mx > box.x + box.w || my < box.y || my > box.y + box.h) return null;
-  const inner = navInner(box);
-  return {
-    nx: (mx - inner.x) / inner.side,
-    ny: (my - inner.y) / inner.side,
-  };
 }
 
 // 以数据坐标 (nx, ny) 为视野中心；范围仍由 clampZoom 兜底
@@ -1031,6 +923,7 @@ const anim = {
   speed: 1,
   baseMs: 7000,           // 完整播一遍的基准时长
   runId: -1,              // 对应 state.runId：换数据/换参数才重置进度
+  saved: null,            // 离开第 2 步时存下的现场（进度/倍速/是否在播/回看开关），回来原样还原
   raf: 0,
   lastTs: 0,
   hintTimer: 0,
@@ -1283,8 +1176,9 @@ function syncAnimUi() {
   if (range.value !== pos) range.value = pos;
 }
 
-// 进入第 2 步：一律从"一条都没连"开始。树是这一步要现场长出来的东西，
-// 一进来就画好完整树，等于把答案提前摆在桌上。
+// 进入第 2 步。第一次（以及换了数据/参数之后）一律从"一条都没连"开始——
+// 树是这一步要现场长出来的东西，一进来就画好完整树等于把答案提前摆在桌上。
+// 从别的步骤切回来则是另一回事：进度、倍速、回看开关、播放状态都接着上次，不用重播。
 function animEnter() {
   const p = state.payload;
   if (!p) return;
@@ -1293,20 +1187,36 @@ function animEnter() {
     anim.total = p.edges.length;
     // 5 万点时每条边都要占一帧，基准时长拉长到 12 秒，否则看起来就是刷屏
     anim.baseMs = p.point_count > 20000 ? 12000 : 7000;
+    anim.saved = null;                    // 新一次运行，旧现场作废
   }
-  anim.idx = 0;
+  const saved = anim.saved;
+  anim.saved = null;
   anim.active = true;
-  // 每次进来都是干净起点：空树 + 灰点 + 不借第 5 步的簇色
-  state.showFinalColors = false;
+  anim.edge.key = '';
+  anim.dots.key = '';
+  if (saved) {
+    anim.idx = Math.min(saved.idx, anim.total);
+    anim.speed = saved.speed;
+    state.showFinalColors = saved.showFinalColors;
+  } else {
+    anim.idx = 0;
+    state.showFinalColors = false;         // 空树 + 灰点 + 不借第 5 步的簇色
+  }
   anim.playing = false;
   anim.lastTs = 0;
   cancelAnimationFrame(anim.raf);
-  anim.edge.key = '';
-  anim.dots.key = '';
   syncAnimUi();
+  // 切走时还在播：回来接着播，而不是停在一个"看起来像卡住"的画面上
+  if (saved && saved.playing && anim.idx < anim.total) {
+    anim.playing = true;
+    anim.raf = requestAnimationFrame(animTick);
+  }
 }
 
 function animLeave() {
+  anim.saved = state.payload
+    ? { idx: anim.idx, speed: anim.speed, playing: anim.playing, showFinalColors: state.showFinalColors }
+    : null;
   anim.playing = false;
   anim.lastTs = 0;
   cancelAnimationFrame(anim.raf);
@@ -1770,7 +1680,7 @@ function buildSidePanel(step, p) {
       <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>
       <p class="hint">右下角可以播放：边按互达距离从小到大长出来，这就是建树的真实顺序。空格播放/暂停，<b>N</b> 下一条、<b>B</b> 上一条，进度条能拖到任意位置。</p>
       <p class="hint">进来是空树，播到底才是完整树。此刻算法还不知道有几个簇，所以点统一是灰的；右上角「回看」可以把第 5 步的簇色借来对照。</p>
-      <p class="hint">放大之后左下角会出现整幅点云的缩略图：亮框是当前视野，点一下就能跳过去——×40 时靠拖动要走几十屏。</p>`;
+      <p class="hint">切到别的步骤再回到这里，进度、倍速、回看开关和视野都还在原处，不用重播一遍。</p>`;
   } else if (step === 3) {
     const maxDist = p.linkage.length ? p.linkage[p.linkage.length - 1][2] : 0;
     const births = p.clusters.filter((c) => c.decision !== 'root' && c.birth_lambda)
@@ -1880,7 +1790,6 @@ function histogram(sortedValues, binCount) {
 
 function bindEvents() {
   let drag = null;
-  let navPress = false;
 
   $('example-select').addEventListener('change', (event) => {
     state.exampleId = event.target.value;
@@ -1926,13 +1835,6 @@ function bindEvents() {
     }
     const rect = canvas.getBoundingClientRect();
     const mx = event.clientX - rect.left, my = event.clientY - rect.top;
-    // 缩略图上不认点：那里每一点都代表几十个散点，hover 没有意义
-    if (navHit(mx, my)) {
-      tooltip.hidden = true;
-      clearHoverLayer();
-      canvas.style.cursor = 'pointer';
-      return;
-    }
     const index = hitTest(mx, my);
     if (index === null) {
       tooltip.hidden = true;
@@ -1985,17 +1887,6 @@ function bindEvents() {
 
   canvas.addEventListener('mousedown', (event) => {
     if (!zoomable() || event.button !== 0) return;
-    const rect = canvas.getBoundingClientRect();
-    // 缩略图优先：按在它上面就是"跳过去"，不是平移
-    const hit = navHit(event.clientX - rect.left, event.clientY - rect.top);
-    if (hit) {
-      navPress = true;
-      centerOn(Math.max(0, Math.min(1, hit.nx)), Math.max(0, Math.min(1, hit.ny)));
-      $('tooltip').hidden = true;
-      clearHoverLayer();
-      event.preventDefault();
-      return;
-    }
     if (state.zoom.k <= 1.001) return;
     drag = { x: event.clientX, y: event.clientY, tx: state.zoom.tx, ty: state.zoom.ty };
     canvas.style.cursor = 'grabbing';
@@ -2004,14 +1895,6 @@ function bindEvents() {
     event.preventDefault();                       // 拖动时不要选中文字/拖出图片
   });
   window.addEventListener('mousemove', (event) => {
-    if (navPress) {
-      const rect = canvas.getBoundingClientRect();
-      const inner = navInner(navBox(canvas.clientWidth, canvas.clientHeight));
-      const clamp01 = (v) => Math.max(0, Math.min(1, v));
-      centerOn(clamp01((event.clientX - rect.left - inner.x) / inner.side),
-        clamp01((event.clientY - rect.top - inner.y) / inner.side));
-      return;
-    }
     if (!drag) return;
     state.zoom.tx = drag.tx + (event.clientX - drag.x);
     state.zoom.ty = drag.ty + (event.clientY - drag.y);
@@ -2019,7 +1902,6 @@ function bindEvents() {
     scheduleRender();
   });
   window.addEventListener('mouseup', () => {
-    navPress = false;
     if (!drag) return;
     drag = null;
     canvas.style.cursor = state.zoom.k > 1.001 ? 'grab' : 'default';
