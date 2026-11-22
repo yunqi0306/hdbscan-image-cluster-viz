@@ -8,12 +8,18 @@ const PALETTE = [
 const NOISE = '#b8bfcd';
 const ACCENT = '#4c6ef5';
 
+// 每一步开头先说清"算法此刻手里有什么"。答辩最容易被追问的就是这条边界：
+// 第 2 步画面上不该出现任何只有第 4/5 步才知道的信息。
+const K = (yes, no) => `<p class="known"><span class="k-yes">此刻已知</span>${yes}`
+  + `<span class="k-no">还不知道</span>${no}</p>`;
+
 const STEPS = [
   {
     n: 1, short: '核心距离',
     title: '第 1 步 · 核心距离与互达距离',
     sub: '每个点先量一下：离我第 min_samples 近的邻居有多远？',
-    note: `<h3>这一步在做什么</h3>
+    note: K('每个点到它第 <code>min_samples</code> 近邻的距离（核心距离），以及由它推出的互达距离',
+      '哪些点该算一类——这一步完全不谈簇') + `<h3>这一步在做什么</h3>
       <p>HDBSCAN 不相信"密度"这种模糊的词，它用两个可计算的量：</p>
       <p><code>核心距离</code> = 一个点到它第 <code>min_samples</code> 个最近邻的距离。稀疏区域的核心距离大，稠密区域的小。</p>
       <p><code>互达距离</code> = max(核心距离<sub>u</sub>, 核心距离<sub>v</sub>, 距离<sub>uv</sub>)。它保证：只要有一个点处在稀疏区域，这条边就自动被拉长。</p>
@@ -23,17 +29,20 @@ const STEPS = [
     n: 2, short: '最小生成树',
     title: '第 2 步 · 互达距离下的最小生成树',
     sub: '把所有点连通、总代价最小，用的代价就是互达距离。',
-    note: `<h3>这一步在做什么</h3>
+    note: K('任意两点的互达距离，和一棵把全部点连起来的树',
+      '哪些点算一个簇——树只说明"谁先跟谁连"') + `<h3>这一步在做什么</h3>
       <p>把每个点当成图的节点，两两之间都有一条边，边长是互达距离，然后取最小生成树（MST）。</p>
       <p>MST 只有 <code>n-1</code> 条边，却保留了全部层次信息：<b>哪些点应该先连起来</b>。</p>
       <p class="hint">按右下角的播放键，树会按边长从小到大长出来——这就是建树的真实顺序。暂停时青色圈出的两个点，就是下一条边要连的两端。左上角同时给出当前边权 <code>w</code>、<code>λ=1/w</code> 和剩余连通分量数。</p>
-      <p class="hint">注意边长的含义——一条边很长，不是因为它两端离得远，而是因为中间有稀疏带。这正是上一步"互达距离"想要的效果。</p>`,
+      <p class="hint">注意边长的含义——一条边很长，不是因为它两端离得远，而是因为中间有稀疏带。这正是上一步"互达距离"想要的效果。</p>
+      <p class="hint">画面进来时一条边都没连：算法此刻也只走到这里，还不知道有几个簇，所以点一律是灰的。想看最终簇色，点右上角「回看」——那只是把第 5 步的答案借来对照。</p>`,
   },
   {
     n: 3, short: '层次树',
     title: '第 3 步 · 单链接层次聚类树',
     sub: '把 MST 的边从小到大依次接上，就长出一棵二叉树。',
-    note: `<h3>这一步在做什么</h3>
+    note: K('完整的合并顺序，和每一次合并的高度',
+      '哪个高度该留下——固定高度切一刀就是 DBSCAN，而切不准就全错') + `<h3>这一步在做什么</h3>
       <p>按边长从小到大处理 MST 的边：每接上一条，就可能把两个子簇合并成一个。合并时的高度（距离）记在树上，就得到<b>单链接层次树</b>。</p>
       <p>这棵树和普通层次聚类长得一样，但它是在<b>互达距离</b>上长出来的，所以噪声点从一开始就被隔离在小枝里。</p>
       <p class="hint">问题来了：在哪个高度切一刀，才算"真正的簇"？固定高度切就是 DBSCAN，切不准就全错。下一步给出 HDBSCAN 的答案。</p>`,
@@ -42,7 +51,8 @@ const STEPS = [
     n: 4, short: '凝聚树',
     title: '第 4 步 · 压缩凝聚树与 excess of mass',
     sub: '把树压缩成"每个簇活多长"，再按稳定性挑簇——不切高度，反而让树自己说哪些簇值得留下。',
-    note: `<h3>这一步在做什么</h3>
+    note: K('每个候选簇活多长（λ 区间），以及它的稳定性面积',
+      '该保留父还是保留子——excess of mass 正在这一步算') + `<h3>这一步在做什么</h3>
       <p><b>压缩</b>：少于 <code>min_cluster_size</code> 个点的簇不算数，把它们压成散点；纵轴换成 <code>λ = 1/距离</code>，越往下越紧密。</p>
       <p><b>稳定性</b>：一个簇的稳定性 = 它在 λ 轴上"活"了多长 × 每个时刻的成员数。面积越大，越像真的簇。</p>
       <p><b>excess of mass</b>：从下往上比较——如果一个簇的<b>子簇稳定性之和</b>比它自己还大，就放弃这个簇、保留子簇；否则保留它、子簇全部作废。</p>
@@ -52,7 +62,8 @@ const STEPS = [
     n: 5, short: '最终结果',
     title: '第 5 步 · 簇、成员概率与离群分数',
     sub: '选中的簇给标签，其余判为噪声；每个点还额外得到一个 GLOSH 离群分数。',
-    note: `<h3>这一步在做什么</h3>
+    note: K('选中的簇、每个点的标签、成员概率与 GLOSH',
+      '这些簇在你的业务里意味着什么——那是人的判断，算法只负责判定"密度上成立"') + `<h3>这一步在做什么</h3>
       <p><b>成员概率</b>：这个点在自己的簇里有多"核心"。边缘点接近 0，核心点接近 1。</p>
       <p><b>GLOSH 离群分数</b>：只描述"它相对于自己被归属的簇有多孤立"，越接近 1 越离群。它不是概率，也不等于业务异常。</p>
       <p class="hint">噪声（<code>-1</code>）不等于错误：它是"密度不足以构成簇"的诚实结论。点一下右侧的簇可以只看这个簇的点。</p>`,
@@ -61,7 +72,8 @@ const STEPS = [
     n: 6, short: '调参',
     title: '第 6 步 · 参数如何改变结果',
     sub: '拖动滑块，看簇怎么被合并、被拆开、被丢进噪声。',
-    note: `<h3>两个参数各自管什么</h3>
+    note: K('两个参数各自控制什么',
+      '哪个参数值最合适——没有标准答案，只有代价取舍') + `<h3>两个参数各自管什么</h3>
       <p><code>min_cluster_size</code>：多小的群体才配叫簇。调大 → 小簇被并进噪声，簇数下降。</p>
       <p><code>min_samples</code>：判断密度时看几个邻居。调大 → 更保守，噪声比例上升，簇边界更紧。</p>
       <p class="hint">演示建议：先把 mcs 拖到很大（比如 200），所有簇塌成噪声；再慢慢拖回来，看簇在哪一个值上"突然出现"。那一刻就是数据里真实的密度尺度。</p>`,
@@ -74,6 +86,7 @@ const state = {
   selectedCluster: null, hoverIndex: null, busy: false,
   requestSeq: 0, runId: 0, view: null, hitGrid: null, startedAt: 0,
   zoom: { k: 1, tx: 0, ty: 0 },
+  showFinalColors: false,   // 第 2 步：是否把第 5 步的簇色借来回看（默认关闭）
 };
 
 const $ = (id) => document.getElementById(id);
@@ -251,6 +264,7 @@ async function run() {
     }
     syncSliderLimits();
     state.selectedCluster = null;
+    state.showFinalColors = false;
     if (state.step === 2) animEnter();      // 换了数据/参数：边数变了，动画回到完整树
     render();
     const fit = data.timing.fit_seconds;
@@ -355,6 +369,11 @@ function render() {
 
   $('step-chips').innerHTML = chipsForStep(meta.n, p);
   $('legend').innerHTML = legendForStep(meta.n, p);
+  // 「回看」只属于第 2 步：其余步骤的颜色本来就是那一步算出来的，不需要借
+  const reveal = $('reveal-colors');
+  reveal.hidden = meta.n !== 2;
+  reveal.classList.toggle('on', state.showFinalColors);
+  reveal.textContent = state.showFinalColors ? '回看中：按最终簇上色' : '回看：按最终簇上色';
   $('run-info').textContent = `${p.example.name} · ${p.space.label} · 嵌入 ${p.timing.embed_seconds}s · `
     + `HDBSCAN ${p.timing.fit_seconds}s`;
 
@@ -471,6 +490,13 @@ function zoomAt(mx, my, deltaY) {
 
 // 把点画到任意一层画布上（主画布，或动画用的离屏点层）。
 // 按颜色分组后一次性 fill，避免每个点都切一次 fillStyle。
+// 第 2 步时算法还不知道有几个簇：点的颜色、簇号、成员概率、GLOSH 都是第 4/5 步的产物。
+// 只有手动打开"回看"开关，才允许把它们借到第 2 步来用；其余步骤的标签都是那一步自己的结果。
+function clustersRevealed(step) {
+  if (step === 2) return state.showFinalColors;   // 借第 5 步的答案回看，需手动打开
+  return step >= 4;                                // 第 4 步选完才存在"簇"这个东西
+}
+
 function paintDots(g, p, step, toX, toY, W, H, ratio) {
   if (ratio) g.setTransform(ratio, 0, 0, ratio, 0, 0);
   const points = p.points;
@@ -482,7 +508,7 @@ function paintDots(g, p, step, toX, toY, W, H, ratio) {
 
   const groups = new Map();
   for (let i = 0; i < n; i += 1) {
-    const key = step === 1 ? 'core' : labels[i];
+    const key = step === 1 || !clustersRevealed(step) ? 'core' : labels[i];
     let bucket = groups.get(key);
     if (!bucket) { bucket = []; groups.set(key, bucket); }
     bucket.push(i);
@@ -497,8 +523,10 @@ function paintDots(g, p, step, toX, toY, W, H, ratio) {
     if (key === 'core') {
       // 第 1 步：散点就是散点，固定大小。密度不再用"点的大小"表达——
       // 页面上唯一的几何量是那 3 个真实半径的虚线圆，这样就没有任何东西是"看着像几何、其实不是"。
-      const size = dot * dotScale;
-      g.fillStyle = 'rgba(120,132,158,0.5)';
+      // 第 2 步：点不携带任何信息，画浅一点、小一点，正在长出来的深色边才显出来。
+      const idle = step === 2;
+      const size = dot * dotScale * (idle ? 0.84 : 1);
+      g.fillStyle = idle ? 'rgba(168,177,196,0.45)' : 'rgba(120,132,158,0.5)';
       for (const i of bucket) {
         const cx = toX(points[i][0]), cy = toY(points[i][1]);
         if (!visible(cx, cy)) continue;
@@ -534,8 +562,10 @@ function drawScatter(step) {
     // 顺序是"点在下、边在上"：UMAP 里簇内点挨得极近，边画在点下面会整条被盖住，
     // 那这棵树就白长给你看了。
     const key = `${W}x${H}|${zoom.k}|${zoom.tx}|${zoom.ty}`;
+    // 点层缓存要带上"是否回看"：否则一点开关，贴出来的还是那张灰点缓存
+    const dotKey = `${key}|${state.showFinalColors ? 'c' : 'g'}`;
     const upto = Math.min(anim.total, Math.floor(anim.idx));
-    ctx.drawImage(animDotLayer(p, step, toX, toY, W, H, key), 0, 0, W, H);
+    ctx.drawImage(animDotLayer(p, step, toX, toY, W, H, dotKey), 0, 0, W, H);
     ctx.drawImage(animEdgeLayer(p, toX, toY, W, H, key, upto), 0, 0, W, H);
     drawAnimTail(p, toX, toY);
     drawAnimPending(p, toX, toY, geo, zoom.k);
@@ -561,11 +591,13 @@ function drawZoomHud(W, k) {
     : '滚轮缩放看簇内结构';
   ctx.font = '10.5px ui-monospace, monospace';
   const width = ctx.measureText(text).width;
+  // 第 2 步右上角有「回看」按钮，这行提示往下让一格，免得叠在一起
+  const top = state.step === 2 ? 34 : 4;
   ctx.fillStyle = 'rgba(255,255,255,0.86)';
-  ctx.fillRect(W - width - 24, 4, width + 16, 18);
+  ctx.fillRect(W - width - 24, top, width + 16, 18);
   ctx.fillStyle = k > 1.001 ? '#2f3a52' : '#8b96ab';
   ctx.textAlign = 'right';
-  ctx.fillText(text, W - 16, 17);
+  ctx.fillText(text, W - 16, top + 13);
   ctx.textAlign = 'left';
 }
 
@@ -976,7 +1008,7 @@ function animDotLayer(p, step, toX, toY, W, H, key) {
 // 这条会跟着进度往前走的亮线就是眼睛的落点。它不进缓存，每帧只画一条，成本可以忽略。
 function drawAnimTail(p, toX, toY) {
   const k = Math.min(anim.total, Math.floor(anim.idx));
-  if (k <= 0) return;
+  if (k <= 0 || k >= anim.total) return;   // 播完了就不再标"刚连上的那条"，画面就是完整树
   const e = edgeAt(p, k - 1);
   const x1 = toX(p.points[e[0]][0]), y1 = toY(p.points[e[0]][1]);
   const x2 = toX(p.points[e[1]][0]), y2 = toY(p.points[e[1]][1]);
@@ -1081,23 +1113,26 @@ function syncAnimUi() {
   if (range.value !== pos) range.value = pos;
 }
 
-// 进入第 2 步：换过数据/参数就回到完整树，否则保留上次停的位置
+// 进入第 2 步：一律从"一条都没连"开始。树是这一步要现场长出来的东西，
+// 一进来就画好完整树，等于把答案提前摆在桌上。
 function animEnter() {
   const p = state.payload;
   if (!p) return;
   if (anim.runId !== state.runId) {
     anim.runId = state.runId;
     anim.total = p.edges.length;
-    anim.idx = anim.total;
-    anim.active = false;
     // 5 万点时每条边都要占一帧，基准时长拉长到 12 秒，否则看起来就是刷屏
     anim.baseMs = p.point_count > 20000 ? 12000 : 7000;
-    anim.edge.key = '';
-    anim.dots.key = '';
   }
+  anim.idx = 0;
+  anim.active = true;
+  // 每次进来都是干净起点：空树 + 灰点 + 不借第 5 步的簇色
+  state.showFinalColors = false;
   anim.playing = false;
   anim.lastTs = 0;
   cancelAnimationFrame(anim.raf);
+  anim.edge.key = '';
+  anim.dots.key = '';
   syncAnimUi();
 }
 
@@ -1324,20 +1359,21 @@ function drawDendrogram() {
   }
   ctx.stroke();
 
-  // 每个被选中的簇在"出生高度"处留一条刻度线
+  // 候选簇的出生高度：一律中性灰虚线，只说明"这里有个簇出生"。
+  // 至于是不是被 stability 选中，第 4 步才揭晓——这一步不能用颜色替它回答。
   ctx.setLineDash([5, 4]);
   ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(120,132,158,0.45)';
+  ctx.beginPath();
+  // 候选簇上百个时，整幅宽的虚线会糊成一片，退化成左侧一小段刻度
+  const tick = p.clusters.length > 40 ? 14 : box.w;
   for (const cluster of p.clusters) {
-    if (!cluster.selected || !cluster.birth_lambda) continue;
+    if (cluster.decision === 'root' || !cluster.birth_lambda) continue;
     const y = toY(1 / cluster.birth_lambda);
-    ctx.strokeStyle = colorOf(cluster.label);
-    ctx.globalAlpha = 0.4;
-    ctx.beginPath();
     ctx.moveTo(box.x, y);
-    ctx.lineTo(box.x + box.w, y);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.lineTo(box.x + tick, y);
   }
+  ctx.stroke();
   ctx.setLineDash([]);
   state.hitGrid = null;
   state.view = { box };
@@ -1477,9 +1513,12 @@ function drawCondensed() {
 function chipsForStep(step, p) {
   const s = p.summary;
   const chips = [];
-  chips.push(`<span class="chip">簇 <strong>${s.clusters}</strong></span>`);
-  chips.push(`<span class="chip${s.noise_pct > 0 ? ' warn' : ''}">噪声 <strong>${s.noise}（${s.noise_pct}%）</strong></span>`);
-  if (step === 1) chips.push(`<span class="chip">点数 <strong>${p.point_count}</strong></span>`);
+  if (clustersRevealed(step)) {
+    chips.push(`<span class="chip">簇 <strong>${s.clusters}</strong></span>`);
+    chips.push(`<span class="chip${s.noise_pct > 0 ? ' warn' : ''}">噪声 <strong>${s.noise}（${s.noise_pct}%）</strong></span>`);
+  }
+  // 第 1–3 步还没走到"定簇"，顶上只报点数，不报簇数
+  if (!clustersRevealed(step)) chips.push(`<span class="chip">点数 <strong>${p.point_count}</strong></span>`);
   if (step === 2) chips.push(`<span class="chip">MST <strong>${p.edges.length}</strong> 条边</span>`);
   if (step === 4) chips.push(`<span class="chip">候选簇 <strong>${p.clusters.length - 1}</strong></span>`);
   if (step === 6) chips.push(`<span class="chip">mcs <strong>${p.params.min_cluster_size}</strong> / ms <strong>${p.params.min_samples}</strong></span>`);
@@ -1496,16 +1535,22 @@ function legendForStep(step, p) {
       + '<span>细线 = 到第 min_samples 近邻</span>';
   }
   const items = [];
-  for (let i = 0; i < p.summary.clusters; i += 1) {
-    items.push(`<span class="hoverable" data-mix="${i}"><i style="background:${colorOf(i)}"></i>簇 ${i}</span>`);
-  }
-  if (p.summary.noise > 0) {
-    items.push(`<span class="hoverable" data-mix="-1"><i style="background:${NOISE}"></i>噪声</span>`);
+  if (clustersRevealed(step)) {
+    for (let i = 0; i < p.summary.clusters; i += 1) {
+      items.push(`<span class="hoverable" data-mix="${i}"><i style="background:${colorOf(i)}"></i>簇 ${i}</span>`);
+    }
+    if (p.summary.noise > 0) {
+      items.push(`<span class="hoverable" data-mix="-1"><i style="background:${NOISE}"></i>噪声</span>`);
+    }
+  } else {
+    // 第 2 步：此刻还没有簇，点的颜色不带任何信息
+    items.push('<span class="legend-quiet">此刻还没有簇，点的颜色不带信息</span>');
   }
   if (step === 2) {
-    items.push('<span><i style="background:#a0acc4"></i>簇内短边' 
-      + '</span><span><i style="background:#5a78be"></i>跨簇</span>'
-      + '<span><i style="background:#e8590c"></i>稀疏桥（最长）</span>');
+    // 分档只看互达距离的相对位置（t<0.45 / t<0.8 / 其余），跟簇无关，所以名字里不能出现"簇"
+    items.push('<span><i style="background:#a0acc4"></i>短边（最短 45%）</span>'
+      + '<span><i style="background:#5a78be"></i>中长边</span>'
+      + '<span><i style="background:#e8590c"></i>长边（最长 20%，桥）</span>');
   }
   if (step === 5) items.push('<span><i style="background:#fff;border:1.5px solid #d9480f"></i>GLOSH 前 12</span>');
   return items.join('');
@@ -1550,19 +1595,20 @@ function buildSidePanel(step, p) {
         <dt>校验</dt><dd>偏差 ${p.checks.mreach_vs_mst_max_error.toExponential(1)}</dd>
       </dl>
       <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>
-      <p class="hint">右下角可以播放：边按互达距离从小到大长出来，这就是建树的真实顺序。空格播放/暂停，<b>N</b> 下一条、<b>B</b> 上一条，进度条能拖到任意位置。</p>`;
+      <p class="hint">右下角可以播放：边按互达距离从小到大长出来，这就是建树的真实顺序。空格播放/暂停，<b>N</b> 下一条、<b>B</b> 上一条，进度条能拖到任意位置。</p>
+      <p class="hint">进来是空树，播到底才是完整树。此刻算法还不知道有几个簇，所以点统一是灰的；右上角「回看」可以把第 5 步的簇色借来对照。</p>`;
   } else if (step === 3) {
     const maxDist = p.linkage.length ? p.linkage[p.linkage.length - 1][2] : 0;
-    const births = p.clusters.filter((c) => c.selected && c.birth_lambda)
+    const births = p.clusters.filter((c) => c.decision !== 'root' && c.birth_lambda)
       .map((c) => 1 / c.birth_lambda).sort((a, b) => a - b);
     panel.innerHTML = `<h3>层次树</h3>
       <dl class="kv">
         <dt>叶子</dt><dd>${p.point_count}</dd>
         <dt>合并次数</dt><dd>${p.linkage.length}</dd>
         <dt>树高（最长边）</dt><dd>${fmt(maxDist)}</dd>
-        <dt>簇出生高度</dt><dd>${births.length ? `${fmt(births[0])} ~ ${fmt(births[births.length - 1])}` : '—'}</dd>
+        <dt>候选簇出生高度</dt><dd>${births.length ? `${fmt(births[0])} ~ ${fmt(births[births.length - 1])}` : '—'}</dd>
       </dl>
-      <p class="hint">虚线是每个被选中簇"出生"的高度。注意它们散落在不同高度——这正说明固定高度切一刀是不够的。</p>`;
+      <p class="hint">虚线是每个候选簇"出生"的高度——这一步还不知道谁会留下，所以不上色。注意它们散落在不同高度：固定高度切一刀，必然会切错。</p>`;
   } else if (step === 4) {
     const rows = p.clusters
       .filter((c) => c.node >= p.point_count)
@@ -1715,16 +1761,18 @@ function bindEvents() {
     if (state.hoverIndex !== index) drawHoverCore(p, index);
     const label = p.labels[index];
     const truth = trueLabelOf(index);
-    const mix = label >= 0 ? mixOf(label) : null;
+    // 第 2 步（未开回看）不剧透：簇号、纯度、成员概率、GLOSH 都是第 4/5 步才有的东西
+    const revealed = clustersRevealed(state.step);
+    const mix = revealed && label >= 0 ? mixOf(label) : null;
     tooltip.hidden = false;
     tooltip.innerHTML = `<img src="${thumbUrl(index)}" alt="">
-      <div>#${index} · ${label < 0 ? '噪声' : `簇 ${label}`}</div>
+      <div>#${index}${revealed ? ` · ${label < 0 ? '噪声' : `簇 ${label}`}` : ''}</div>
       ${truth ? `<div>真实标签 ${truth}</div>` : ''}
       ${mix ? `<div>本簇纯度 ${(mix.purity * 100).toFixed(0)}% · ${mix.labels[0].name}</div>` : ''}
       <div class="tt-key">核心距离 <b>${fmt(p.core[index], 4)}</b></div>
       ${coreSourceRows(p, index)}
-      <div>成员概率 ${fmt(p.probabilities[index], 2)}</div>
-      <div>GLOSH ${fmt(p.outlier_scores[index], 2)}</div>`;
+      ${revealed ? `<div>成员概率 ${fmt(p.probabilities[index], 2)}</div>
+      <div>GLOSH ${fmt(p.outlier_scores[index], 2)}</div>` : ''}`;
     // 卡片让开这个点的核心距离圆，否则一 hover 就把要看的圆整个盖住
     const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
     const mx = event.clientX - rect.left, my = event.clientY - rect.top;
@@ -1780,6 +1828,11 @@ function bindEvents() {
     render();
   });
   $('focus-core').addEventListener('click', () => { focusLargestCore(); });
+  $('reveal-colors').addEventListener('click', () => {
+    state.showFinalColors = !state.showFinalColors;
+    $('tooltip').hidden = true;
+    render();
+  });
 
   // ---- 第 2 步的生长动画控制条
   $('anim-play').addEventListener('click', () => animToggle());

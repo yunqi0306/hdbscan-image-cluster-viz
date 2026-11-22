@@ -382,6 +382,20 @@ input[type="range"]::-webkit-slider-thumb {
 .legend span { display: inline-flex; align-items: center; gap: 5px; background: #ffffffd9; padding: 2px 7px; border-radius: 999px; }
 .legend span.hoverable { cursor: help; }
 .legend i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+.legend .legend-quiet { color: #8a93a8; font-style: italic; }
+
+/* 第 2 步右上角：把第 5 步的簇色"借"来回看。默认关闭——
+   这一刻算法还不知道有几个簇，画面上就不该出现簇色。 */
+.reveal-btn {
+  top: 12px; bottom: auto;
+  right: 14px;
+  z-index: 4;
+}
+.reveal-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 
 /* ---------------------------------------------------------------- 侧栏 */
 .side {
@@ -418,6 +432,29 @@ input[type="range"]::-webkit-slider-thumb {
   border: 1px solid var(--line);
 }
 .hint { font-size: 11.8px; color: var(--muted); border-left: 3px solid var(--line-strong); padding-left: 9px; }
+
+/* 每一步开头的"此刻已知 / 还不知道"：答辩最容易被追问的就是这条边界 */
+.side-block p.known {
+  background: #f4f7fb;
+  border: 1px solid var(--line);
+  border-left: 3px solid #5a78be;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 11.8px;
+  line-height: 1.8;
+  color: #48526a;
+}
+.known .k-yes, .known .k-no {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.known .k-yes { background: #e6efff; color: #2f5fa8; }
+.known .k-no { background: #fdece8; color: #b4451c; margin-left: 6px; }
 
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 12.3px; }
 .kv dt { color: var(--muted); }
