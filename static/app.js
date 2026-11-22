@@ -641,20 +641,21 @@ function drawHoverCore(p, index) {
   lctx.stroke();
   lctx.globalAlpha = 1;
 
-  // 只标半径长度，数值交给 tooltip；太小的时候直接告诉用户怎么看清。
-  // 标签放在圆外上方，免得被 tooltip 或圆心压住。
-  const text = r < 8
-    ? `r = ${r.toFixed(1)}px（滚轮放大看）`
-    : `r = ${r < 10 ? r.toFixed(1) : r.toFixed(0)}px`;
-  lctx.font = '11px ui-monospace, monospace';
-  const tw = lctx.measureText(text).width;
-  const tx = Math.min(Math.max(x - tw / 2, 8), Math.max(8, canvas.clientWidth - tw - 8));
-  const ty = y - r - 8 >= 14 ? y - r - 8 : y + r + 16;
-  lctx.lineWidth = 3;
-  lctx.strokeStyle = 'rgba(255,255,255,0.95)';
-  lctx.strokeText(text, tx, ty);
-  lctx.fillStyle = accent;
-  lctx.fillText(text, tx, ty);
+  // 圆小到屏幕上一两个像素时才写字，告诉用户怎么看清；
+  // 数值（核心距离、画成圆几像素）都在 tooltip 里，画布上不重复标 px。
+  if (r < 8) {
+    const text = `圆只有 ${r.toFixed(1)}px · 滚轮放大`;
+    lctx.font = '11px ui-monospace, monospace';
+    const tw = lctx.measureText(text).width;
+    // 卡片固定在这个点右侧，提示就放左边，别被盖住
+    const tx = x - tw - 12 >= 8 ? x - tw - 12 : Math.min(x + 12, canvas.clientWidth - tw - 8);
+    const ty = x - tw - 12 >= 8 ? y + 18 : y - 12;
+    lctx.lineWidth = 3;
+    lctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    lctx.strokeText(text, tx, ty);
+    lctx.fillStyle = accent;
+    lctx.fillText(text, tx, ty);
+  }
 }
 
 
@@ -712,11 +713,12 @@ function drawCoreExamples(p, geo, toX, toY, zoomK = 1) {
     ctx.arc(cx, cy, 2.6, 0, 6.2832);
     ctx.fillStyle = palette[slot];
     ctx.fill();
-    // 标签贴在圆外侧；圆太小时退到点旁边，避免压住圆心
+    // 标签贴在圆外侧；圆太小时退到点旁边，避免压住圆心。
+    // 只写核心距离——像素是显示量，随窗口和缩放变，放 tooltip 里看就行
     ctx.font = '11px ui-monospace, monospace';
-    const text = `核心距离 ${fmt(p.core[index])}（半径 ${r.toFixed(0)}px）`;
+    const text = `核心距离 ${fmt(p.core[index])}`;
     const off = Math.max(r * 0.71, 7);
-    const tx = Math.min(Math.max(cx + off, 10), W - 170);
+    const tx = Math.min(Math.max(cx + off, 10), W - 90);
     const ty = Math.max(20, Math.min(cy - off, H - 10));
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(255,255,255,0.92)';
@@ -1109,7 +1111,7 @@ function buildSidePanel(step, p) {
     const disp = sortedCoreDisplay(p);
     const medianDia = disp[disp.length >> 1] * side * zk * 2;
     const maxDia = disp[disp.length - 1] * side * zk * 2;
-    const geoRow = `<dt>圆的直径</dt><dd>中位 ${medianDia.toFixed(1)} px · 最大 ${maxDia.toFixed(0)} px</dd>`;
+    const geoRow = `<dt>屏幕直径</dt><dd>中位 ${medianDia.toFixed(1)} px · 最大 ${maxDia.toFixed(0)} px</dd>`;
     const geoHint = maxDia < 4
       ? '<p class="hint">这个尺度下最大的圆也只有几个像素。点画布右下角「放大到最大圆」，会直接推到能看清的位置。</p>'
       : '';
