@@ -343,6 +343,18 @@ function render() {
   canvas.style.cursor = (meta.n === 3 || meta.n === 4)
     ? 'default'
     : state.zoom.k > 1.001 ? 'grab' : 'default';
+
+  // 第 1 步才有"真实半径"可言；10 维模式不画，所以按钮也不出现
+  const focusBtn = $('focus-core');
+  const canFocus = meta.n === 1 && p.space.display_is_geometry;
+  focusBtn.hidden = !canFocus;
+  if (canFocus) {
+    const need = Math.min(40, Math.max(1, 0.17 / Math.max(peakCoreDisplay(p), 1e-9)));
+    focusBtn.textContent = state.zoom.k > 1.001
+      ? `缩放 ×${state.zoom.k.toFixed(0)} · 回到最大圆`
+      : `放大到最大圆（×${need.toFixed(0)}）`;
+  }
+
   if (meta.n === 3) drawDendrogram();
   else if (meta.n === 4) drawCondensed();
   else drawScatter(meta.n);
@@ -380,6 +392,47 @@ let zoomFrame = 0;
 function scheduleRender() {
   if (zoomFrame) return;
   zoomFrame = requestAnimationFrame(() => { zoomFrame = 0; render(); });
+}
+
+// 把视角推到"核心距离最大的那个点"，让它那个圆占到画面约三分之一宽。
+// 真实半径在 ×1 下常常只有一两个像素，这个按钮是让第 1 步还能被看清的唯一手段。
+function peakCoreDisplay(p) {
+  if (p._peakCore === undefined) {
+    let peak = 0;
+    for (let i = 0; i < p.core_display.length; i += 1) {
+      if (p.core_display[i] > peak) peak = p.core_display[i];
+    }
+    p._peakCore = peak;
+  }
+  return p._peakCore;
+}
+
+// 排序后的 core_display（归一化空间的长度），用来算圆的像素直径；每次换载荷只排一次
+function sortedCoreDisplay(p) {
+  if (!p._sortedCoreDisplay) {
+    p._sortedCoreDisplay = Float64Array.from(p.core_display).sort();
+  }
+  return p._sortedCoreDisplay;
+}
+
+function focusLargestCore() {
+  const p = state.payload;
+  if (!p || !p.space.display_is_geometry) return;
+  const peak = peakCoreDisplay(p);
+  if (peak <= 0) return;
+  let best = -1;
+  for (let i = 0; i < p.core_display.length; i += 1) {
+    if (p.core_display[i] === peak) { best = i; break; }
+  }
+  if (best < 0) return;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const geo = scatterGeometry(W, H);
+  const k = Math.min(40, Math.max(1, 0.17 / peak));
+  state.zoom.k = k;
+  state.zoom.tx = W / 2 - (geo.ox + p.points[best][0] * geo.side) * k;
+  state.zoom.ty = H / 2 - (geo.oy + p.points[best][1] * geo.side) * k;
+  clampZoom();
+  render();
 }
 
 // 以鼠标位置为不动点缩放：滚轮下滚放大、上滚缩小
@@ -429,17 +482,15 @@ function drawScatter(step) {
   for (const [key, bucket] of groups) {
     ctx.beginPath();
     if (key === 'core') {
-      // 第 1 步：半径正比于核心距离，稠密处小、稀疏处大
+      // 第 1 步：散点就是散点，固定大小。密度不再用"点的大小"表达——
+      // 页面上唯一的几何量是那 3 个真实半径的虚线圆，这样就没有任何东西是"看着像几何、其实不是"。
+      const size = dot * dotScale;
+      ctx.fillStyle = 'rgba(120,132,158,0.5)';
       for (const i of bucket) {
         const cx = toX(points[i][0]), cy = toY(points[i][1]);
         if (!visible(cx, cy)) continue;
-        // 半径不随缩放变化：它表示的是核心距离的相对大小，跟着放大只会糊成一团
-        const r = Math.max(1, Math.min(9, 1.2 + p.core_display[i] * geo.side * 0.55));
-        ctx.moveTo(cx + r, cy);
-        ctx.arc(cx, cy, r, 0, 6.2832);
+        ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
       }
-      ctx.fillStyle = 'rgba(120,132,158,0.42)';
-      ctx.fill();
       continue;
     }
     const isNoise = key < 0;
@@ -475,69 +526,96 @@ function drawZoomHud(W, k) {
   ctx.textAlign = 'left';
 }
 
+// 在圆心 radius 处找一个点：那就是第 min_samples 近邻，正好落在圆周上。
+// 有了它，这条连线就是"半径 = 到第 k 近邻的距离"的自证，不需要解释。
+function pointOnCircle(points, index, radius) {
+  const x0 = points[index][0], y0 = points[index][1];
+  const limit = radius * (1 + 1e-6);
+  let best = -1, bestD = -1;
+  for (let i = 0; i < points.length; i += 1) {
+    if (i === index) continue;
+    const d = Math.hypot(points[i][0] - x0, points[i][1] - y0);
+    if (d <= limit && d > bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+// 第 1 步的 3 个示例圆，半径是真实值：core_display × 画布边长 × 缩放倍数。
+// 只有 2D 教学模式才画——10 维模式下距离量在 10 维空间里，二维画面上没有对应长度。
 function drawCoreExamples(p, geo, toX, toY, zoomK = 1) {
+  if (!p.space.display_is_geometry) return;
   const core = p.core_display;
   const points = p.points;
   const W = canvas.clientWidth, H = canvas.clientHeight;
-  const order = Array.from(core.keys()).sort((a, b) => core[a] - core[b]);
-  // 放大后只从"当前画面里"的点挑示例，否则圆心跑到画面外，只剩一段孤零零的圆弧
-  const inView = order.filter((i) => {
-    const x = toX(points[i][0]), y = toY(points[i][1]);
-    return x > 12 && x < W - 12 && y > 12 && y < H - 12;
-  });
-  const pool = inView.length >= 6 ? inView : order;
-  // 从三个分位点各取一个，但要求彼此在图上分得开，
-  // 否则三个圆会叠在同一团点上，看着像画错了。间距按屏幕比例算，缩放后依然成立。
-  const gap = 0.16 / Math.max(1, zoomK);
+  const radiusPx = (i) => core[i] * geo.side * zoomK;
+  const ms = Math.max(1, p.params.min_samples);
+
+  // 贪心挑 3 个：每轮取"当前画面里核心距离最大、且不与已选圆重叠"的点。
+  // 用 3 轮扫描而不是排序，5 万点也不会拖慢每一帧。
   const picked = [];
-  for (const q of [0.95, 0.62, 0.3]) {
-    const start = Math.floor(q * (pool.length - 1));
-    let chosen = null;
-    for (let step = 0; step < pool.length && chosen === null; step += 1) {
-      const index = pool[(start + step) % pool.length];
-      const farEnough = picked.every((other) => Math.hypot(
-        points[index][0] - points[other][0], points[index][1] - points[other][1]) > gap);
-      if (farEnough) chosen = index;
+  for (let slot = 0; slot < 3; slot += 1) {
+    let bestI = -1, bestCore = -1;
+    for (let i = 0; i < points.length; i += 1) {
+      if (core[i] <= bestCore) continue;
+      const r = radiusPx(i);
+      if (r < 2.2) continue;                       // 屏幕上已经不存在的圆不选
+      const cx = toX(points[i][0]), cy = toY(points[i][1]);
+      if (cx < 0 || cx > W || cy < 0 || cy > H) continue;
+      if (picked.some((o) => Math.hypot(
+        cx - toX(points[o][0]), cy - toY(points[o][1])) <= Math.max(r, radiusPx(o)) + 30)) continue;
+      bestI = i; bestCore = core[i];
     }
-    picked.push(chosen === null ? pool[start] : chosen);
+    if (bestI < 0) break;
+    picked.push(bestI);
   }
+
   const palette = ['#c92a2a', '#e8590c', '#37b24d'];
-  const reference = core[picked[0]];
-  // UMAP 把点摊得很开，核心距离按真实比例画出来只有几个像素。
-  // 这里对所有圆统一放大同一个倍数（相对大小仍然真实）；半径不随缩放走，
-  // 否则放大 4 倍后最大的那个圆会撑满整屏，边缘也看不清。
-  const factor = (0.19 * geo.side) / Math.max(reference, 1e-9);
-  picked.forEach((index, k) => {
-    const cx = toX(p.points[index][0]);
-    const cy = toY(p.points[index][1]);
-    const r = core[index] * factor;
+  picked.forEach((index, slot) => {
+    const cx = toX(points[index][0]);
+    const cy = toY(points[index][1]);
+    const r = radiusPx(index);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, 6.2832);
-    ctx.strokeStyle = palette[k];
+    ctx.strokeStyle = palette[slot];
     ctx.lineWidth = 1.4;
     ctx.setLineDash([4, 3]);
     ctx.stroke();
     ctx.setLineDash([]);
+    const nb = pointOnCircle(points, index, core[index]);
+    if (nb >= 0) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(toX(points[nb][0]), toY(points[nb][1]));
+      ctx.strokeStyle = palette[slot];
+      ctx.globalAlpha = 0.8;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
     ctx.beginPath();
     ctx.arc(cx, cy, 2.6, 0, 6.2832);
-    ctx.fillStyle = palette[k];
+    ctx.fillStyle = palette[slot];
     ctx.fill();
+    // 标签贴在圆外侧；圆太小时退到点旁边，避免压住圆心
     ctx.font = '11px ui-monospace, monospace';
-    const text = `核心距离 ${fmt(p.core[index])}`;
-    const tx = Math.min(Math.max(cx + r * 0.62, 10), W - 118);
-    const ty = Math.max(18, Math.min(cy - r * 0.55, H - 12));
+    const text = `核心距离 ${fmt(p.core[index])}（半径 ${r.toFixed(0)}px）`;
+    const off = Math.max(r * 0.71, 7);
+    const tx = Math.min(Math.max(cx + off, 10), W - 170);
+    const ty = Math.max(20, Math.min(cy - off, H - 10));
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(255,255,255,0.92)';
     ctx.strokeText(text, tx, ty);
-    ctx.fillStyle = palette[k];
+    ctx.fillStyle = palette[slot];
     ctx.fillText(text, tx, ty);
   });
-  // 说明放左上角，右上角留给缩放提示
+
   ctx.font = '11px ui-monospace, monospace';
-  const note = '圆半径按同一倍数放大以便观察，标注是真实核心距离';
+  const note = picked.length
+    ? `虚线圆＝真实核心距离；细线连到第 ${ms} 近邻，长度就是半径`
+    : '当前视野下最大的圆不足 2px，点右下角「放大到最大圆」';
   ctx.fillStyle = 'rgba(255,255,255,0.9)';
   ctx.fillRect(6, 4, ctx.measureText(note).width + 14, 18);
-  ctx.fillStyle = '#6b7488';
+  ctx.fillStyle = picked.length ? '#6b7488' : '#c92a2a';
   ctx.fillText(note, 13, 17);
 }
 
@@ -880,8 +958,14 @@ function chipsForStep(step, p) {
 function legendForStep(step, p) {
   if (step === 3 || step === 4) return '';
   if (step === 1) {
-    return '<span>点的半径 = 核心距离</span><span><i style="background:#37b24d"></i>小</span>'
-      + '<span><i style="background:#e8590c"></i>中</span><span><i style="background:#c92a2a"></i>大</span>';
+    if (!p.space.display_is_geometry) {
+      return '<span>10D 模式不画核心距离圆：距离量在 10 维空间里，二维画面上没有对应长度</span>';
+    }
+    return '<span>虚线圆 = 核心距离（真实半径）</span>'
+      + '<span><i style="background:#37b24d"></i>小</span>'
+      + '<span><i style="background:#e8590c"></i>中</span>'
+      + '<span><i style="background:#c92a2a"></i>大</span>'
+      + '<span>细线 = 到第 min_samples 近邻</span>';
   }
   const items = [];
   for (let i = 0; i < p.summary.clusters; i += 1) {
@@ -907,18 +991,31 @@ function buildSidePanel(step, p) {
     const core = p.core;
     const sorted = Array.from(core).sort((a, b) => a - b);
     const bins = histogram(sorted, 8);
-    const rows = bins.map(([lo, hi, count]) => `
+    // 真实半径换算成像素，方便直接对照画布上的圆
+    const side = state.view ? state.view.geo.side : 0;
+    const zk = state.view ? state.view.k : 1;
+    const disp = sortedCoreDisplay(p);
+    const medianDia = disp[disp.length >> 1] * side * zk * 2;
+    const maxDia = disp[disp.length - 1] * side * zk * 2;
+    const geoRow = p.space.display_is_geometry
+      ? `<dt>圆的直径</dt><dd>中位 ${medianDia.toFixed(1)} px · 最大 ${maxDia.toFixed(0)} px</dd>`
+      : '<dt>圆的直径</dt><dd>10D 模式不画</dd>';
+    const geoHint = !p.space.display_is_geometry
+      ? '<p class="hint">10D 模式下距离是在 10 维空间里量的，二维画面上没有与之对应的长度，所以这一步不画圆。切到 <b>2D 教学</b> 才是真实几何。</p>'
+      : maxDia < 4
+        ? '<p class="hint">这个尺度下最大的圆也只有几个像素。点画布右下角「放大到最大圆」，会直接推到能看清的位置。</p>'
+        : '';
+    panel.innerHTML = `<h3>核心距离分布</h3><div class="bars">${bins.map(([lo, hi, count]) => `
       <div class="bar-row"><span>${fmt(lo, 2)}</span>
         <span class="bar-track"><span class="bar-fill" style="width:${(count / Math.max(...bins.map((b) => b[2]))) * 100}%"></span></span>
-        <span>${count}</span></div>`).join('');
-    panel.innerHTML = `<h3>核心距离分布</h3><div class="bars">${rows}</div>
+        <span>${count}</span></div>`).join('')}</div>
       <dl class="kv" style="margin-top:12px">
         <dt>最小</dt><dd>${fmt(sorted[0])}</dd>
         <dt>中位数</dt><dd>${fmt(sorted[Math.floor(sorted.length / 2)])}</dd>
         <dt>最大</dt><dd>${fmt(sorted[sorted.length - 1])}</dd>
         <dt>min_samples</dt><dd>${p.params.min_samples}</dd>
-      </dl>
-      ${p.space.display_is_geometry ? '' : '<p class="hint">当前是 10D 结果模式，圆画不出来——切到 <b>2D 教学</b> 才能看到真实的核心距离圆。</p>'}`;
+        ${geoRow}
+      </dl>${geoHint}`;
   } else if (step === 2) {
     const [lo, hi] = p.edge_range;
     panel.innerHTML = `<h3>最小生成树</h3>
@@ -1142,6 +1239,7 @@ function bindEvents() {
     resetZoom();
     render();
   });
+  $('focus-core').addEventListener('click', () => { focusLargestCore(); });
 
   // 簇的类别构成：图例和侧栏表格里带 data-mix 的元素，hover 才显示
   for (const host of [$('legend'), $('side-panel')]) {

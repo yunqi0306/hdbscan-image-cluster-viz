@@ -253,6 +253,22 @@ input[type="range"]::-webkit-slider-thumb {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 画布右下角的小工具按钮：第 1 步用来"放大到最大核心距离圆" */
+.canvas-btn {
+  position: absolute;
+  right: 14px; bottom: 12px;
+  border: 1px solid var(--line);
+  background: #ffffffe6;
+  color: var(--text);
+  font: 11.5px/1 var(--mono);
+  padding: 7px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px #10182812;
+}
+.canvas-btn:hover { border-color: var(--accent); color: var(--accent); }
+.canvas-btn[hidden] { display: none; }
+
 .legend {
   position: absolute;
   left: 14px; bottom: 12px;
