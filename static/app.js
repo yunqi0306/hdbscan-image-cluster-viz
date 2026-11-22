@@ -68,9 +68,9 @@ const STEPS = [
 ];
 
 const state = {
-  examples: [], exampleId: null, space: '10d',
+  examples: [], exampleId: null, space: '2d',
   mcs: 26, ms: 2, payload: null, step: 1,
-  selectedCluster: null, hover: null, busy: false,
+  selectedCluster: null, hoverIndex: null, busy: false,
   requestSeq: 0, view: null, hitGrid: null, startedAt: 0,
   zoom: { k: 1, tx: 0, ty: 0 },
 };
@@ -112,14 +112,11 @@ function thumbUrl(index) {
 }
 
 // hover 时解释"核心距离"这个数是怎么算出来的：到第 min_samples 近邻的距离。
-// 2D 模式下再补一句它画成圆是几像素，好把 tooltip 的数字和第 1 步的虚线圆对上。
+// 再补一句它画成圆是几像素，好把 tooltip 的数字和画布上的圆对上。
 function coreSourceRows(p, index) {
   const ms = Math.max(1, p.params.min_samples);
-  const spaceName = p.space.display_is_geometry ? 'UMAP-2D' : 'UMAP-10D';
-  const rows = [`<div class="tt-sub">= 到第 ${ms} 近邻的距离（${spaceName} 空间）</div>`];
-  if (!p.space.display_is_geometry) {
-    rows.push('<div class="tt-sub">10 维长度，二维画面上没有对应半径</div>');
-  } else if (state.step === 1 && state.view) {
+  const rows = [`<div class="tt-sub">到第 ${ms} 近邻的距离（UMAP-2D 空间）</div>`];
+  if (state.step === 1 && state.view) {
     const px = p.core_display[index] * state.view.geo.side * state.zoom.k;
     rows.push(`<div class="tt-sub">画成圆的话半径 ${px.toFixed(1)}px</div>`);
   }
@@ -338,7 +335,7 @@ function render() {
   const meta = STEPS[state.step - 1];
   $('mix-pop').hidden = true;
   $('mix-pop').dataset.key = '';
-  $('hover-ring').hidden = true;
+  clearHoverLayer();
   document.querySelectorAll('#step-list button').forEach((button, index) => {
     button.classList.toggle('active', index + 1 === state.step);
     button.classList.toggle('done', index + 1 < state.step);
@@ -362,7 +359,7 @@ function render() {
 
   // 第 1 步才有"真实半径"可言；10 维模式不画，所以按钮也不出现
   const focusBtn = $('focus-core');
-  const canFocus = meta.n === 1 && p.space.display_is_geometry;
+  const canFocus = meta.n === 1;
   focusBtn.hidden = !canFocus;
   if (canFocus) {
     const need = Math.min(40, Math.max(1, 0.17 / Math.max(peakCoreDisplay(p), 1e-9)));
@@ -433,7 +430,7 @@ function sortedCoreDisplay(p) {
 
 function focusLargestCore() {
   const p = state.payload;
-  if (!p || !p.space.display_is_geometry) return;
+  if (!p) return;
   const peak = peakCoreDisplay(p);
   if (peak <= 0) return;
   let best = -1;
@@ -556,10 +553,113 @@ function pointOnCircle(points, index, radius) {
   return best;
 }
 
+/* ---- hover 核心距离圆：单独一层透明画布，只画被指的那个点 ----
+   放在散点之上、tooltip 之下。重画它不用碰几万个点，所以鼠标划过也不掉帧。 */
+
+function hoverCanvas() {
+  const layer = $('hover-layer');
+  const ratio = dpr();
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const w = Math.round(W * ratio), h = Math.round(H * ratio);
+  if (layer.width !== w || layer.height !== h) {
+    layer.width = w;
+    layer.height = h;
+  }
+  const lctx = layer.getContext('2d');
+  lctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  lctx.clearRect(0, 0, W, H);
+  return lctx;
+}
+
+function clearHoverLayer() {
+  state.hoverIndex = null;
+  const layer = $('hover-layer');
+  const lctx = layer.getContext('2d');
+  lctx.setTransform(1, 0, 0, 1, 0, 0);
+  lctx.clearRect(0, 0, layer.width, layer.height);
+}
+
+// 第 ms 近邻要在全部点里扫一遍，只在"指到的点变了"时算一次
+function hoverNeighbor(p, index) {
+  const cache = state.hoverNeighbor;
+  if (cache && cache.payload === p && cache.index === index) return cache.point;
+  const point = pointOnCircle(p.points, index, p.core_display[index]);
+  state.hoverNeighbor = { payload: p, index, point };
+  return point;
+}
+
+function drawHoverCore(p, index) {
+  const lctx = hoverCanvas();
+  const view = state.view;
+  if (!view) return;
+  state.hoverIndex = index;
+  const x = view.toX(p.points[index][0]);
+  const y = view.toY(p.points[index][1]);
+  const r = p.core_display[index] * view.geo.side * view.k;
+  const accent = '#1c7ed6';
+
+  // 真实半径的圆：浅色填充让"核心区"是个面，虚线边标出半径
+  lctx.beginPath();
+  lctx.arc(x, y, r, 0, 6.2832);
+  lctx.fillStyle = 'rgba(28,126,214,0.06)';
+  lctx.fill();
+  lctx.setLineDash([5, 3]);
+  lctx.strokeStyle = accent;
+  lctx.lineWidth = 1.6;
+  lctx.stroke();
+  lctx.setLineDash([]);
+
+  // 半径连到第 ms 近邻：这条线的长度就是半径，不需要解释
+  const nb = hoverNeighbor(p, index);
+  if (nb >= 0) {
+    const nx = view.toX(p.points[nb][0]);
+    const ny = view.toY(p.points[nb][1]);
+    lctx.beginPath();
+    lctx.moveTo(x, y);
+    lctx.lineTo(nx, ny);
+    lctx.strokeStyle = accent;
+    lctx.globalAlpha = 0.85;
+    lctx.lineWidth = 1.2;
+    lctx.stroke();
+    lctx.globalAlpha = 1;
+    lctx.beginPath();
+    lctx.arc(nx, ny, 3.2, 0, 6.2832);
+    lctx.fillStyle = accent;
+    lctx.fill();
+  }
+
+  // 圆心：一个实心点，标出"被指的就是它"
+  lctx.beginPath();
+  lctx.arc(x, y, 3, 0, 6.2832);
+  lctx.fillStyle = accent;
+  lctx.fill();
+  lctx.beginPath();
+  lctx.arc(x, y, 5.5, 0, 6.2832);
+  lctx.strokeStyle = accent;
+  lctx.lineWidth = 1.1;
+  lctx.globalAlpha = 0.55;
+  lctx.stroke();
+  lctx.globalAlpha = 1;
+
+  // 只标半径长度，数值交给 tooltip；太小的时候直接告诉用户怎么看清。
+  // 标签放在圆外上方，免得被 tooltip 或圆心压住。
+  const text = r < 8
+    ? `r = ${r.toFixed(1)}px（滚轮放大看）`
+    : `r = ${r < 10 ? r.toFixed(1) : r.toFixed(0)}px`;
+  lctx.font = '11px ui-monospace, monospace';
+  const tw = lctx.measureText(text).width;
+  const tx = Math.min(Math.max(x - tw / 2, 8), Math.max(8, canvas.clientWidth - tw - 8));
+  const ty = y - r - 8 >= 14 ? y - r - 8 : y + r + 16;
+  lctx.lineWidth = 3;
+  lctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  lctx.strokeText(text, tx, ty);
+  lctx.fillStyle = accent;
+  lctx.fillText(text, tx, ty);
+}
+
+
 // 第 1 步的 3 个示例圆，半径是真实值：core_display × 画布边长 × 缩放倍数。
-// 只有 2D 教学模式才画——10 维模式下距离量在 10 维空间里，二维画面上没有对应长度。
 function drawCoreExamples(p, geo, toX, toY, zoomK = 1) {
-  if (!p.space.display_is_geometry) return;
   const core = p.core_display;
   const points = p.points;
   const W = canvas.clientWidth, H = canvas.clientHeight;
@@ -668,7 +768,6 @@ function drawEdges(p, geo, toX, toY, cull) {
     }
     ctx.strokeStyle = styles[pass].color;
     ctx.lineWidth = dense ? styles[pass].width * 0.7 : styles[pass].width;
-    if (!p.space.display_is_geometry) ctx.setLineDash([3, 3]);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -974,9 +1073,6 @@ function chipsForStep(step, p) {
 function legendForStep(step, p) {
   if (step === 3 || step === 4) return '';
   if (step === 1) {
-    if (!p.space.display_is_geometry) {
-      return '<span>10D 模式不画核心距离圆：距离量在 10 维空间里，二维画面上没有对应长度</span>';
-    }
     return '<span>虚线圆 = 核心距离（真实半径）</span>'
       + '<span><i style="background:#37b24d"></i>小</span>'
       + '<span><i style="background:#e8590c"></i>中</span>'
@@ -1013,14 +1109,10 @@ function buildSidePanel(step, p) {
     const disp = sortedCoreDisplay(p);
     const medianDia = disp[disp.length >> 1] * side * zk * 2;
     const maxDia = disp[disp.length - 1] * side * zk * 2;
-    const geoRow = p.space.display_is_geometry
-      ? `<dt>圆的直径</dt><dd>中位 ${medianDia.toFixed(1)} px · 最大 ${maxDia.toFixed(0)} px</dd>`
-      : '<dt>圆的直径</dt><dd>10D 模式不画</dd>';
-    const geoHint = !p.space.display_is_geometry
-      ? '<p class="hint">10D 模式下距离是在 10 维空间里量的，二维画面上没有与之对应的长度，所以这一步不画圆。切到 <b>2D 教学</b> 才是真实几何。</p>'
-      : maxDia < 4
-        ? '<p class="hint">这个尺度下最大的圆也只有几个像素。点画布右下角「放大到最大圆」，会直接推到能看清的位置。</p>'
-        : '';
+    const geoRow = `<dt>圆的直径</dt><dd>中位 ${medianDia.toFixed(1)} px · 最大 ${maxDia.toFixed(0)} px</dd>`;
+    const geoHint = maxDia < 4
+      ? '<p class="hint">这个尺度下最大的圆也只有几个像素。点画布右下角「放大到最大圆」，会直接推到能看清的位置。</p>'
+      : '';
     panel.innerHTML = `<h3>核心距离分布</h3><div class="bars">${bins.map(([lo, hi, count]) => `
       <div class="bar-row"><span>${fmt(lo, 2)}</span>
         <span class="bar-track"><span class="bar-fill" style="width:${(count / Math.max(...bins.map((b) => b[2]))) * 100}%"></span></span>
@@ -1041,8 +1133,7 @@ function buildSidePanel(step, p) {
         <dt>最长互达距离</dt><dd>${fmt(hi)}</dd>
         <dt>校验</dt><dd>偏差 ${p.checks.mreach_vs_mst_max_error.toExponential(1)}</dd>
       </dl>
-      <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>
-      ${p.space.display_is_geometry ? '' : '<p class="hint">10D 模式下边是虚线：拓扑真实，长度不代表距离。</p>'}`;
+      <p class="hint">最长的那条边就是整棵树的"入口"，它的长度决定了 -1 噪声点的分数线。</p>`;
   } else if (step === 3) {
     const maxDist = p.linkage.length ? p.linkage[p.linkage.length - 1][2] : 0;
     const births = p.clusters.filter((c) => c.selected && c.birth_lambda)
@@ -1161,16 +1252,6 @@ function bindEvents() {
     run();
   });
 
-  $('space-switch').addEventListener('click', (event) => {
-    const button = event.target.closest('button[data-space]');
-    if (!button || button.dataset.space === state.space) return;
-    state.space = button.dataset.space;
-    [...$('space-switch').children].forEach((b) => b.classList.toggle('active', b === button));
-    state.step = state.space === '2d' ? 1 : state.step;
-    resetZoom();
-    run();
-  });
-
   const mcs = $('mcs-slider'), ms = $('ms-slider');
   const bigData = () => state.payload && state.payload.point_count > 20000;
   const onInput = (which) => {
@@ -1194,25 +1275,22 @@ function bindEvents() {
   });
 
   canvas.addEventListener('mousemove', (event) => {
-    const ring = $('hover-ring');
-    if (drag) { $('tooltip').hidden = true; ring.hidden = true; return; }
-    if (!state.payload || state.step === 3 || state.step === 4) {
-      $('tooltip').hidden = true;
-      ring.hidden = true;
+    const tooltip = $('tooltip');
+    if (drag || !state.payload || state.step === 3 || state.step === 4) {
+      tooltip.hidden = true;
+      clearHoverLayer();
       return;
     }
     const rect = canvas.getBoundingClientRect();
     const index = hitTest(event.clientX - rect.left, event.clientY - rect.top);
-    const tooltip = $('tooltip');
-    if (index === null) { tooltip.hidden = true; ring.hidden = true; return; }
-    const p = state.payload;
-    // 小环套在被指的那个点上，免得密集处看不出 tooltip 说的是哪个
-    const view = state.view;
-    if (view) {
-      ring.hidden = false;
-      ring.style.left = `${view.toX(p.points[index][0])}px`;
-      ring.style.top = `${view.toY(p.points[index][1])}px`;
+    if (index === null) {
+      tooltip.hidden = true;
+      clearHoverLayer();
+      return;
     }
+    const p = state.payload;
+    // 指到新点才重画那一层：找第 ms 近邻要扫全部点，同一个点上来回晃不用重算
+    if (state.hoverIndex !== index) drawHoverCore(p, index);
     const label = p.labels[index];
     const truth = trueLabelOf(index);
     const mix = label >= 0 ? mixOf(label) : null;
@@ -1225,13 +1303,19 @@ function bindEvents() {
       ${coreSourceRows(p, index)}
       <div>成员概率 ${fmt(p.probabilities[index], 2)}</div>
       <div>GLOSH ${fmt(p.outlier_scores[index], 2)}</div>`;
+    // 卡片让开这个点的核心距离圆，否则一 hover 就把要看的圆整个盖住
     const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
-    tooltip.style.left = `${Math.max(4, Math.min(event.clientX - rect.left + 18, rect.width - tw - 8))}px`;
-    tooltip.style.top = `${Math.max(4, Math.min(event.clientY - rect.top + 18, rect.height - th - 8))}px`;
+    const mx = event.clientX - rect.left, my = event.clientY - rect.top;
+    const rPx = state.view ? p.core_display[index] * state.view.geo.side * state.zoom.k : 0;
+    const gap = rPx > 40 ? Math.min(rPx + 18, 300) : 18;
+    let left = mx + gap;
+    if (left + tw > rect.width - 8) left = mx - gap - tw;
+    tooltip.style.left = `${Math.max(6, Math.min(left, rect.width - tw - 8))}px`;
+    tooltip.style.top = `${Math.max(6, Math.min(my - th / 2, rect.height - th - 8))}px`;
   });
   canvas.addEventListener('mouseleave', () => {
     $('tooltip').hidden = true;
-    $('hover-ring').hidden = true;
+    clearHoverLayer();
   });
 
   // ---- 缩放：滚轮以鼠标为不动点，按住拖动平移，双击复位
@@ -1242,7 +1326,7 @@ function bindEvents() {
     const rect = canvas.getBoundingClientRect();
     zoomAt(event.clientX - rect.left, event.clientY - rect.top, event.deltaY);
     $('tooltip').hidden = true;
-    $('hover-ring').hidden = true;
+    clearHoverLayer();
   }, { passive: false });
 
   canvas.addEventListener('mousedown', (event) => {
@@ -1250,7 +1334,7 @@ function bindEvents() {
     drag = { x: event.clientX, y: event.clientY, tx: state.zoom.tx, ty: state.zoom.ty };
     canvas.style.cursor = 'grabbing';
     $('tooltip').hidden = true;
-    $('hover-ring').hidden = true;
+    clearHoverLayer();
     event.preventDefault();                       // 拖动时不要选中文字/拖出图片
   });
   window.addEventListener('mousemove', (event) => {
@@ -1304,9 +1388,7 @@ async function boot() {
   buildStepList();
   bindEvents();
   const params = new URLSearchParams(location.search);
-  // 支持 ?space=2d&step=4&mcs=26&ms=2&example=xxx，方便演示时直接打开到某一步
-  if (['2d', '10d'].includes(params.get('space'))) state.space = params.get('space');
-  [...$('space-switch').children].forEach((b) => b.classList.toggle('active', b.dataset.space === state.space));
+  // 支持 ?step=4&mcs=26&ms=2&example=xxx，方便演示时直接打开到某一步
   try {
     await loadExamples();
   } catch (err) {

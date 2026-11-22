@@ -22,14 +22,6 @@
       <select id="example-select"></select>
     </label>
 
-    <div class="field">
-      <span>空间</span>
-      <div class="segmented" id="space-switch" role="group">
-        <button type="button" data-space="10d">10D 结果</button>
-        <button type="button" data-space="2d">2D 教学</button>
-      </div>
-    </div>
-
     <label class="field slider-field">
       <span>min_cluster_size <b id="mcs-value">26</b></span>
       <input type="range" id="mcs-slider" min="2" max="500" step="1" value="26">
@@ -55,7 +47,7 @@
     </div>
     <div class="canvas-wrap">
       <canvas id="viz"></canvas>
-      <div class="hover-ring" id="hover-ring" hidden></div>
+      <canvas id="hover-layer"></canvas>
       <button class="canvas-btn" id="focus-core" type="button" hidden>放大到最大圆</button>
       <div class="tooltip" id="tooltip" hidden></div>
       <div class="overlay" id="overlay" hidden>
