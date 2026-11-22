@@ -111,6 +111,21 @@ function thumbUrl(index) {
   return `/api/thumb/${encodeURIComponent(state.exampleId)}/${index}`;
 }
 
+// hover 时解释"核心距离"这个数是怎么算出来的：到第 min_samples 近邻的距离。
+// 2D 模式下再补一句它画成圆是几像素，好把 tooltip 的数字和第 1 步的虚线圆对上。
+function coreSourceRows(p, index) {
+  const ms = Math.max(1, p.params.min_samples);
+  const spaceName = p.space.display_is_geometry ? 'UMAP-2D' : 'UMAP-10D';
+  const rows = [`<div class="tt-sub">= 到第 ${ms} 近邻的距离（${spaceName} 空间）</div>`];
+  if (!p.space.display_is_geometry) {
+    rows.push('<div class="tt-sub">10 维长度，二维画面上没有对应半径</div>');
+  } else if (state.step === 1 && state.view) {
+    const px = p.core_display[index] * state.view.geo.side * state.zoom.k;
+    rows.push(`<div class="tt-sub">画成圆的话半径 ${px.toFixed(1)}px</div>`);
+  }
+  return rows.join('');
+}
+
 /* ---- 真实类别（来自示例的目录名，只用于 hover 提示，不参与聚类计算） ---- */
 
 function trueLabelOf(index) {
@@ -323,6 +338,7 @@ function render() {
   const meta = STEPS[state.step - 1];
   $('mix-pop').hidden = true;
   $('mix-pop').dataset.key = '';
+  $('hover-ring').hidden = true;
   document.querySelectorAll('#step-list button').forEach((button, index) => {
     button.classList.toggle('active', index + 1 === state.step);
     button.classList.toggle('done', index + 1 < state.step);
@@ -1178,16 +1194,25 @@ function bindEvents() {
   });
 
   canvas.addEventListener('mousemove', (event) => {
-    if (drag) { $('tooltip').hidden = true; return; }
+    const ring = $('hover-ring');
+    if (drag) { $('tooltip').hidden = true; ring.hidden = true; return; }
     if (!state.payload || state.step === 3 || state.step === 4) {
       $('tooltip').hidden = true;
+      ring.hidden = true;
       return;
     }
     const rect = canvas.getBoundingClientRect();
     const index = hitTest(event.clientX - rect.left, event.clientY - rect.top);
     const tooltip = $('tooltip');
-    if (index === null) { tooltip.hidden = true; return; }
+    if (index === null) { tooltip.hidden = true; ring.hidden = true; return; }
     const p = state.payload;
+    // 小环套在被指的那个点上，免得密集处看不出 tooltip 说的是哪个
+    const view = state.view;
+    if (view) {
+      ring.hidden = false;
+      ring.style.left = `${view.toX(p.points[index][0])}px`;
+      ring.style.top = `${view.toY(p.points[index][1])}px`;
+    }
     const label = p.labels[index];
     const truth = trueLabelOf(index);
     const mix = label >= 0 ? mixOf(label) : null;
@@ -1196,15 +1221,18 @@ function bindEvents() {
       <div>#${index} · ${label < 0 ? '噪声' : `簇 ${label}`}</div>
       ${truth ? `<div>真实标签 ${truth}</div>` : ''}
       ${mix ? `<div>本簇纯度 ${(mix.purity * 100).toFixed(0)}% · ${mix.labels[0].name}</div>` : ''}
-      <div>核心距离 ${fmt(p.core[index])}</div>
+      <div class="tt-key">核心距离 <b>${fmt(p.core[index], 4)}</b></div>
+      ${coreSourceRows(p, index)}
       <div>成员概率 ${fmt(p.probabilities[index], 2)}</div>
       <div>GLOSH ${fmt(p.outlier_scores[index], 2)}</div>`;
-    const x = Math.min(event.clientX - rect.left + 14, rect.width - 190);
-    const y = Math.min(event.clientY - rect.top + 14, rect.height - 165);
-    tooltip.style.left = `${Math.max(4, x)}px`;
-    tooltip.style.top = `${Math.max(4, y)}px`;
+    const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+    tooltip.style.left = `${Math.max(4, Math.min(event.clientX - rect.left + 18, rect.width - tw - 8))}px`;
+    tooltip.style.top = `${Math.max(4, Math.min(event.clientY - rect.top + 18, rect.height - th - 8))}px`;
   });
-  canvas.addEventListener('mouseleave', () => { $('tooltip').hidden = true; });
+  canvas.addEventListener('mouseleave', () => {
+    $('tooltip').hidden = true;
+    $('hover-ring').hidden = true;
+  });
 
   // ---- 缩放：滚轮以鼠标为不动点，按住拖动平移，双击复位
   const zoomable = () => state.payload && state.step !== 3 && state.step !== 4;
@@ -1214,12 +1242,15 @@ function bindEvents() {
     const rect = canvas.getBoundingClientRect();
     zoomAt(event.clientX - rect.left, event.clientY - rect.top, event.deltaY);
     $('tooltip').hidden = true;
+    $('hover-ring').hidden = true;
   }, { passive: false });
 
   canvas.addEventListener('mousedown', (event) => {
     if (!zoomable() || state.zoom.k <= 1.001 || event.button !== 0) return;
     drag = { x: event.clientX, y: event.clientY, tx: state.zoom.tx, ty: state.zoom.ty };
     canvas.style.cursor = 'grabbing';
+    $('tooltip').hidden = true;
+    $('hover-ring').hidden = true;
     event.preventDefault();                       // 拖动时不要选中文字/拖出图片
   });
   window.addEventListener('mousemove', (event) => {
