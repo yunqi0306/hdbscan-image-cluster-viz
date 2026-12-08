@@ -55,8 +55,8 @@ HDBSCAN 是最常用的密度聚类算法之一，但它的中间过程通常被
 **环境**：Python 3.11–3.13。Windows / macOS / Linux 均可。
 
 ```bash
-git clone <this-repo>
-cd <this-repo>
+git clone https://github.com/yunqi0306/hdbscan-image-cluster-viz.git
+cd hdbscan-image-cluster-viz
 ```
 
 **Windows 双击 `start.bat`**，**macOS / Linux 跑 `bash start.sh`**。两者都会自动建 `venv`、自动装依赖、自动开浏览器，不需要记任何命令。
