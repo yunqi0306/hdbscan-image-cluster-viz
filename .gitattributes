@@ -1,0 +1,13 @@
+# 统一换行：脚本必须能在对应平台上直接跑，否则 start.sh 会因 CRLF 报 "$'\r': command not found"
+* text=auto
+*.sh   text eol=lf
+*.bat  text eol=crlf
+*.py   text eol=lf
+*.md   text eol=lf
+
+# 二进制
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.npz  binary
+*.safetensors binary

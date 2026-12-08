@@ -157,9 +157,22 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 16px;
   padding: 14px 18px 10px;
   border-bottom: 1px solid var(--line);
+  /* 副标题长度各步不同（第 4 步那句最长，会占两行）。高度必须锁死：
+     否则每换一步画布就高矮跳一次，第 3 步进第 4 步时整棵树会凭空缩 4%。 */
+  min-height: 89px;
+  box-sizing: border-box;
 }
 .stage-head h2 { font-size: 15px; font-weight: 650; }
 .stage-head p { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+
+/* 步骤标题行右侧：先放这一步的选项（布局），再放数据摘要 chips */
+.stage-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 
 .chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .chip {
@@ -331,6 +344,8 @@ input[type="range"]::-webkit-slider-thumb {
   outline: none;
   cursor: pointer;
 }
+.anim-range:disabled { background: #e8ecf4; cursor: default; }
+.anim-range:disabled::-webkit-slider-thumb { background: #b7c0d2; cursor: default; }
 .anim-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 12px; height: 12px;
@@ -347,6 +362,7 @@ input[type="range"]::-webkit-slider-thumb {
   border: 2px solid #fff;
   cursor: pointer;
 }
+.anim-range:disabled::-moz-range-thumb { background: #b7c0d2; cursor: default; }
 
 .anim-count {
   font: 11px/1 var(--mono);
@@ -537,6 +553,72 @@ table.mini tr.clickable:hover td { background: #f7f9ff; }
 .steps li button.done .num { background: var(--accent-soft); color: var(--accent); }
 
 .run-info { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- 高维：只给结果 */
+/* 嵌入大于二维时不画几何：收起画布与步骤条，整块让给结果卡片 */
+
+body.result-mode .canvas-wrap,
+body.result-mode .stepbar .nav,
+body.result-mode .stepbar .steps { display: none; }
+body.result-mode .stepbar { justify-content: flex-start; }
+
+.result-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 18px 18px;
+  background: var(--bg);
+}
+.result-view[hidden] { display: none; }
+
+.result-summary { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.result-summary .stat {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 16px;
+  min-width: 92px;
+}
+.result-summary .stat b { display: block; font: 650 19px/1.25 var(--mono); }
+.result-summary .stat span { font-size: 11.5px; color: var(--muted); }
+
+.cluster-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+}
+
+.cluster-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--c, var(--accent));
+  border-radius: 10px;
+  padding: 9px 11px 10px;
+}
+.cluster-card header { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.cluster-card header h4 { margin: 0; font-size: 12.8px; font-weight: 650; }
+.cluster-card .cc-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+.cluster-card .cc-size { margin-left: auto; font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
+
+.cc-thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+.cc-thumbs img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 5px;
+  background: var(--bg);
+  display: block;
+}
+
+.cluster-card footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.cluster-card.noise { background: #fbfcfe; }
 
 @media (max-width: 1180px) {
   .layout { grid-template-columns: minmax(0, 1fr) 290px; }

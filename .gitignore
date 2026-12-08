@@ -6,7 +6,8 @@ __pycache__/
 .workbuddy/
 
 # 数据与产物：体积大且可重新生成，不进仓库
-examples/
+# data/raw 原始图片、data/processed 元数据+缩略图、data/reduced 降维后的 npz
+data/
 models/
 *.npz
 

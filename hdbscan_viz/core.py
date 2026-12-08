@@ -6,8 +6,9 @@ from sklearn.decomposition import PCA
 from sklearn.preprocessing import normalize
 import hdbscan
 
-ROOT = Path(__file__).resolve().parent
-STORE = ROOT / 'examples'
+# 包内文件，项目根目录在上两层
+from hdbscan_viz.paths import PROCESSED, REDUCED, ROOT, ensure_dirs
+
 EXT = {'.jpg', '.jpeg', '.png', '.bmp', '.webp'}
 WIDTH = 78
 FEATURE_BACKENDS = ('auto', 'handcrafted', 'cnn', 'dino')
@@ -126,7 +127,13 @@ def cnn_features(images, model_name='resnet18', device=None, batch=None):
             out.append(y.cpu().numpy().astype('float32'))
     return np.concatenate(out) if out else np.empty((0,0),dtype='float32')
 
-def create_example(source, name, progress=lambda x: None, features='auto', model='resnet18', pca_dim=None):
+def create_example(source, name, progress=lambda x: None, features='auto', model='resnet18', pca_dim=None,
+                   example_id=None):
+    """从图片目录或 ZIP 建一个示例。
+
+    example_id 给定时用它作目录名（data/processed/<id>、data/reduced/<id>），
+    否则用随机 uuid；同名目录已存在会报错，避免覆盖旧结果。
+    """
     source=Path(source); entries=[]
     if source.is_dir():
         entries=[(str(p.relative_to(source)),p) for p in sorted(source.rglob('*')) if p.suffix.lower() in EXT]
@@ -177,14 +184,18 @@ def create_example(source, name, progress=lambda x: None, features='auto', model
     reduced=PCA(n_components=dims,svd_solver='full').fit_transform(x)
     coords=reduced[:,:2]
     inline_done()
-    STORE.mkdir(exist_ok=True)
-    dest=STORE/uuid.uuid4().hex; dest.mkdir()
+    ensure_dirs()
+    example_id=example_id or uuid.uuid4().hex
+    dest=PROCESSED/example_id
+    if dest.exists(): raise ValueError(f'示例已存在：{dest}（换一个 --id，或先删掉该目录）')
+    dest.mkdir()
+    npz_dir=REDUCED/example_id; npz_dir.mkdir(parents=True, exist_ok=True)
     thumb_dir=dest/'thumbnails'; thumb_dir.mkdir()
     thumb_step=max(1,len(thumbs)//50)
     for i,im in enumerate(thumbs):
         im.save(thumb_dir/f'{i}.jpg')
         if (i+1)%thumb_step==0 or i+1==len(thumbs): progress(f'保存缩略图 {i+1}/{len(thumbs)}')
-    np.savez_compressed(dest/'features.npz',features=x,cluster_features=reduced,coords=coords)
+    np.savez_compressed(npz_dir/'features.npz',features=x,cluster_features=reduced,coords=coords)
     source_desc=('RGB histogram + spatial color + gradient v1' if features=='handcrafted'
                  else f'DINOv2-small (self-supervised ViT-S/14, CLS token, {x.shape[1]}-d)' if model in DINO_MODELS
                  else f'pretrained {model} (ImageNet) global average pooling')
@@ -196,7 +207,29 @@ def create_example(source, name, progress=lambda x: None, features='auto', model
     return dest
 
 def examples():
-    return [(p.parent,json.loads(p.read_text(encoding='utf-8'))) for p in sorted(STORE.glob('*/metadata.json'))]
+    return [(p.parent,json.loads(p.read_text(encoding='utf-8'))) for p in sorted(PROCESSED.glob('*/metadata.json'))]
+
+
+def repca(example_id,pca_dim=None,progress=None):
+    """只重做 PCA：读 data/reduced/<id>/features.npz 里的原始特征，覆盖 cluster_features / coords。
+
+    特征提取慢、PCA 快，调维度时没必要重新提特征；不传 pca_dim 就沿用当前维度。
+    返回最终使用的维度。
+    """
+    npz_path=REDUCED/example_id/'features.npz'
+    if not npz_path.is_file(): raise ValueError(f'示例没有特征文件：{npz_path}')
+    with np.load(npz_path,allow_pickle=False) as data:
+        raw=data['features']; current=data['cluster_features'].shape[1]
+    dims=min(pca_dim or current,len(raw)-1,raw.shape[1])
+    if progress: progress(f'PCA：{raw.shape[0]} 个点，{raw.shape[1]} 维 → {dims} 维…')
+    reduced=PCA(n_components=dims,svd_solver='full').fit_transform(raw)
+    np.savez_compressed(npz_path,features=raw,cluster_features=reduced,coords=reduced[:,:2])
+    meta_path=PROCESSED/example_id/'metadata.json'
+    if meta_path.is_file():
+        meta=json.loads(meta_path.read_text(encoding='utf-8'))
+        meta['projection']=f'L2 normalization, PCA to {dims} dimensions; first 2 for display'
+        meta_path.write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
+    return dims
 
 def cluster_sizes(labels):
     """按簇大小降序返回 [(簇编号, 张数)]，不含噪声 -1。"""
@@ -206,7 +239,8 @@ def cluster_sizes(labels):
 
 def cluster(path,min_size=10,min_samples=5,progress=None,pca_dim=None,
             umap=False,umap_dim=10,umap_neighbors=30,random_state=42):
-    with np.load(Path(path)/'features.npz',allow_pickle=False) as data:
+    # 数组在 data/reduced/<id>/features.npz，与 processed/<id>/ 同名对应
+    with np.load(REDUCED/Path(path).name/'features.npz',allow_pickle=False) as data:
         x=data['cluster_features']; coords=data['coords']; raw=data['features']
     if umap:
         # PCA 只作为 UMAP 的输入（保留局部结构即可，50 维足够），真正的分隔交给 UMAP。

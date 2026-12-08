@@ -1,8 +1,13 @@
 """PyCharm 中右键此文件 → 运行，无需设置命令行参数。"""
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))   # 让脚本位于 scripts/ 时也能 import 到根目录的 main.py
+
 # ===== 只需要修改这里 =====
 ACTION = "cluster"  # cluster：聚类已保存示例；extract：提取新数据；list：查看示例
-DATASET_PATH = str(Path(__file__).resolve().parent / "examples" / "Imagenette" / "demo_500")  # extract 时改成图片文件夹或 ZIP 的真实路径
+DATASET_PATH = str(ROOT / "data" / "raw" / "Imagenette" / "demo_500")  # extract 时改成图片文件夹或 ZIP 的真实路径
 EXAMPLE_NAME = "Imagenette demo_500"
 EXAMPLE_ID = "Imagenette demo_500"  # Imagenette val 全集（3925 张）；demo_500 为 1b5536a61d1c469cb90c406e8349752d
 MIN_CLUSTER_SIZE = 26  # 3925 张取 200（≈5%）；160~280 区间结果完全一致（ARI 0.983）。500 张用 15
@@ -17,7 +22,6 @@ PCA_DIM = 12              # 仅 USE_UMAP=False 时生效；开启 UMAP 后内部
 
 
 def run():
-    import sys
     from main import main
     if ACTION == "extract":
         arguments = ["extract", "--source", DATASET_PATH, "--name", EXAMPLE_NAME,

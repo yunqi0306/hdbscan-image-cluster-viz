@@ -3,8 +3,8 @@ import argparse
 import csv
 import json
 import numpy as np
-from core import (create_example, examples, cluster, cluster_sizes,
-                  inline_progress, inline_done, FEATURE_BACKENDS, CNN_MODELS)
+from hdbscan_viz.core import (create_example, examples, cluster, cluster_sizes,
+                              inline_progress, inline_done, FEATURE_BACKENDS, CNN_MODELS)
 
 
 def main():
@@ -18,6 +18,7 @@ def main():
     extract.add_argument('--model', choices=CNN_MODELS, default='resnet18',
                          help='CNN 特征所用模型：resnet18 / resnet50 / dinov2-small（自监督，聚类效果更好）')
     extract.add_argument('--pca', type=int, default=None, help='PCA 维度，默认 CNN 64、手写特征 32')
+    extract.add_argument('--id', default=None, help='输出目录名（data/processed/<id>），默认随机')
     commands.add_parser('list', help='列出示例 ID')
     run = commands.add_parser('cluster', help='从保存的特征运行聚类')
     run.add_argument('--example', required=True)
@@ -33,7 +34,8 @@ def main():
     if args.command == 'extract':
         try:
             path = create_example(args.source, args.name, inline_progress,
-                                  features=args.features, model=args.model, pca_dim=args.pca)
+                                  features=args.features, model=args.model, pca_dim=args.pca,
+                                  example_id=args.id)
         finally:
             inline_done()
         print(f'保存完成，示例 ID：{path.name}\n目录：{path}')

@@ -3,17 +3,19 @@
 云沙箱里只装 numpy / scikit-learn / hdbscan，不提特征、不跑 UMAP，
 所以这里只拷贝"运行可视化真正需要"的东西：
 
-    server.py  viz.py  static/
+    server.py
+    hdbscan_viz/{__init__.py, paths.py, viz.py}
+    web/                        # index.html / style.css / app.js
     requirements.txt            # 精简依赖，不含 torch / umap / Pillow
-    examples/<id>/metadata.json
-    examples/<id>/features.npz  # PCA 50 维输入
-    examples/<id>/embeddings.npz# UMAP-2D / UMAP-10D 缓存
-    examples/<id>/thumbnails/
+    data/processed/<id>/metadata.json      # 元数据
+    data/processed/<id>/thumbnails/        # 缩略图
+    data/reduced/<id>/features.npz         # 特征 + PCA 特征
+    data/reduced/<id>/embeddings.npz       # UMAP-2D / UMAP-10D 缓存
 
-用法：
-    python build_deploy.py                 # 默认打包三份 ≤4000 张的示例
-    python build_deploy.py --all           # 连 5 万张那份一起打包（+124 MB）
-    python build_deploy.py --examples "Imagenette demo_500"
+用法（在项目根目录执行）：
+    python scripts/build_deploy.py                 # 默认打包三份 ≤4000 张的示例
+    python scripts/build_deploy.py --all           # 连 5 万张那份一起打包（+124 MB）
+    python scripts/build_deploy.py --examples "Imagenette demo_500"
 
 改完前端后重新跑一次本脚本，再发布，线上就是最新的。
 """
@@ -23,7 +25,7 @@ import argparse
 import shutil
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DEST = ROOT / 'deploy'
 
 # 云端保留的依赖：够跑 HDBSCAN + 核心距离，不需要 torch/umap/Pillow
@@ -41,21 +43,26 @@ BIG_EXAMPLE = 'CIFAR-10 images train'   # 50000 张，特征 74 MB + 缩略图 4
 
 
 def copy_examples(example_ids):
-    (DEST / 'examples').mkdir(parents=True, exist_ok=True)
+    """按 data/{processed,reduced} 两处分别拷贝：元数据+缩略图，数组 npz。"""
     for example_id in example_ids:
-        src = ROOT / 'examples' / example_id
+        src = ROOT / 'data' / 'processed' / example_id
+        arrays = ROOT / 'data' / 'reduced' / example_id
         if not (src / 'metadata.json').is_file():
             print(f'  跳过（不存在）：{example_id}')
             continue
-        out = DEST / 'examples' / example_id
+        out = DEST / 'data' / 'processed' / example_id
         out.mkdir(parents=True, exist_ok=True)
-        for name in ('metadata.json', 'features.npz', 'embeddings.npz'):
-            if (src / name).is_file():
-                shutil.copy2(src / name, out / name)
+        shutil.copy2(src / 'metadata.json', out / 'metadata.json')
         thumbs = src / 'thumbnails'
         if thumbs.is_dir():
             shutil.copytree(thumbs, out / 'thumbnails', dirs_exist_ok=True)
+        npz_out = DEST / 'data' / 'reduced' / example_id
+        npz_out.mkdir(parents=True, exist_ok=True)
+        for name in ('features.npz', 'embeddings.npz'):
+            if (arrays / name).is_file():
+                shutil.copy2(arrays / name, npz_out / name)
         size = sum(f.stat().st_size for f in out.rglob('*') if f.is_file())
+        size += sum(f.stat().st_size for f in npz_out.rglob('*') if f.is_file())
         print(f'  {example_id:24s} {size / 1e6:6.1f} MB')
 
 
@@ -70,9 +77,12 @@ def main():
     if DEST.exists():
         shutil.rmtree(DEST)
     DEST.mkdir()
-    for name in ('server.py', 'viz.py'):
-        shutil.copy2(ROOT / name, DEST / name)
-    shutil.copytree(ROOT / 'static', DEST / 'static')
+    shutil.copy2(ROOT / 'server.py', DEST / 'server.py')
+    # 部署目录里保持同样的包结构，viz.py 里的 ROOT 才能正确定位到 deploy/
+    (DEST / 'hdbscan_viz').mkdir()
+    for name in ('__init__.py', 'paths.py', 'viz.py'):
+        shutil.copy2(ROOT / 'hdbscan_viz' / name, DEST / 'hdbscan_viz' / name)
+    shutil.copytree(ROOT / 'web', DEST / 'web')
     (DEST / 'requirements.txt').write_text(REQUIREMENTS, encoding='utf-8')
 
     print('示例：')

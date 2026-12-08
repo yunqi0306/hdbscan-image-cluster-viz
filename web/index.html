@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HDBSCAN 聚类过程可视化</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/web/style.css">
 </head>
 <body>
 <header class="topbar">
@@ -43,7 +43,9 @@
         <h2 id="step-title">第 1 步 · 核心距离与互达距离</h2>
         <p id="step-subtitle">每个点先问一句：我周围 min_samples 个邻居有多远？</p>
       </div>
-      <div class="chips" id="step-chips"></div>
+      <div class="stage-tools">
+        <div class="chips" id="step-chips"></div>
+      </div>
     </div>
     <div class="canvas-wrap">
       <canvas id="viz"></canvas>
@@ -71,6 +73,7 @@
       </div>
       <div class="legend" id="legend"></div>
     </div>
+    <div class="result-view" id="result-view" hidden></div>
   </section>
 
   <aside class="side">
@@ -88,6 +91,6 @@
 
 <div class="mix-pop" id="mix-pop" hidden></div>
 
-<script src="/static/app.js"></script>
+<script src="/web/app.js"></script>
 </body>
 </html>

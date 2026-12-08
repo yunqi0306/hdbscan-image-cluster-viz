@@ -1,9 +1,12 @@
 """HDBSCAN 六步过程的可视化数据导出层。
 
 设计约束（与 core.py 的边界）：
-- 只读取 examples/<id>/ 下 core.py 已经生成的产物，不修改它们；
+- 只读取 data/processed/<id>/ 与 data/reduced/<id>/ 下 core.py 已经生成的产物，不修改它们；
 - 额外生成一个 embeddings.npz 作为 UMAP 嵌入缓存（不碰 features.npz / results/）；
 - 不导入 main.py，不改动任何 CLI 行为，保证旧结果可复现。
+
+嵌入维度由用户在建示例时决定（存 metadata['umap_dim']）。二维可以照原样画出来，所以走六步；
+高维画不出来，就只给最终聚类结果，不做"投影冒充几何"的演示。
 
 六个步骤各自的数据来源（全部可追溯到库或可验证的等价计算）：
 1. 核心距离 / 互达距离   —— 自算：k=min_samples 的近邻距离。已交叉验证与库内 MST 权重一致（~1e-8）。
@@ -25,46 +28,76 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent
-STORE = ROOT / 'examples'
+from hdbscan_viz.paths import PROCESSED, REDUCED, reduced_dir
 
 # 嵌入空间的固定参数：与 core.cluster 的 UMAP 分支保持同一套设置，
 # 保证网页里算出来的结果和你之前跑出来的 results/ 目录可以对照。
-EMB_VERSION = 2
+EMB_VERSION = 3          # 3：单份 embedding(n, dim)；2：旧的 umap2d + umap10d
 BASE_DIM = 50
 N_NEIGHBORS = 30
 MIN_DIST = 0.0
 METRIC = 'cosine'
 RANDOM_STATE = 42
-SPACES = ('10d', '2d')
-SPACE_INFO = {
-    '10d': {'dim': 10, 'label': 'UMAP-10D（结果模式）',
-            'note': 'HDBSCAN 在 10 维空间上运行。散点位置是 UMAP-2D 投影，仅用于显示；'
-                    '核心距离圆与边长不代表真实距离。'},
-    '2d': {'dim': 2, 'label': 'UMAP-2D（教学模式）',
-           'note': 'HDBSCAN 直接在这张二维图上运行。散点位置、核心距离圆、MST 边长都是真实的。'},
-}
+DEFAULT_DIM = 2          # 没有记录维度时按二维处理（能被真实画出来，最保守）
 
 
 # ---------------------------------------------------------------- 示例发现
 
+def _read_cache_dim(cache):
+    """从缓存里读维度；旧缓存（只有 umap2d / umap10d 两份）返回 2。"""
+    if not cache.is_file():
+        return None
+    try:
+        with np.load(cache) as data:
+            if 'dim' in data.files:
+                return int(data['dim'])
+            if {'umap2d', 'umap10d'} <= set(data.files):
+                return 2            # 旧缓存两份都在，页面历来按二维讲
+    except Exception:
+        return None
+    return None
+
+
+def embedding_dim(example_id):
+    """这份数据用几维嵌入：metadata['umap_dim'] 优先，其次看缓存，最后按二维。"""
+    meta = load_meta(example_id)
+    if meta.get('umap_dim'):
+        return int(meta['umap_dim'])
+    return _read_cache_dim(reduced_dir(example_id) / 'embeddings.npz') or DEFAULT_DIM
+
+
+def set_umap_dim(example_id, dim):
+    """改这份数据的嵌入维度：写回 metadata，缓存按新维度自动重算。"""
+    if not 1 <= int(dim) <= BASE_DIM:
+        raise ValueError(f'嵌入维度需在 1 到 {BASE_DIM} 之间，收到 {dim}')
+    path = _example_dir(example_id) / 'metadata.json'
+    meta = json.loads(path.read_text(encoding='utf-8'))
+    meta['umap_dim'] = int(dim)
+    path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
+    return int(dim)
+
+
 def list_examples():
-    """扫描 examples/*/metadata.json。数据集原始目录（无 metadata）自动跳过。"""
+    """扫描 data/processed/*/metadata.json，数组去 data/reduced/<id>/ 找。"""
     items = []
-    for meta_path in sorted(STORE.glob('*/metadata.json')):
+    for meta_path in sorted(PROCESSED.glob('*/metadata.json')):
         example_dir = meta_path.parent
         try:
             meta = json.loads(meta_path.read_text(encoding='utf-8'))
         except Exception:
             continue
-        cache = example_dir / 'embeddings.npz'
+        arrays = reduced_dir(example_dir.name)
+        cache = arrays / 'embeddings.npz'
         items.append({
             'id': example_dir.name,
             'name': meta.get('name', example_dir.name),
             'count': int(meta.get('count', 0)),
             'backend': meta.get('backend', '?'),
             'extractor': meta.get('extractor', ''),
+            'dim': int(meta['umap_dim']) if meta.get('umap_dim') else
+                   (_read_cache_dim(cache) or DEFAULT_DIM),
             'has_embeddings': cache.is_file(),
+            'npz_files': sorted(p.name for p in arrays.glob('*.npz')),
             'results': sorted(p.name for p in (example_dir / 'results').glob('*') if p.is_dir()),
         })
     items.sort(key=lambda x: x['count'])
@@ -72,7 +105,8 @@ def list_examples():
 
 
 def _example_dir(example_id):
-    path = STORE / example_id
+    """元数据目录（data/processed/<id>）；数组在 data/reduced/<id>，用 reduced_dir() 取。"""
+    path = PROCESSED / example_id
     if not (path / 'metadata.json').is_file():
         raise ValueError(f'示例不存在：{example_id}')
     return path
@@ -140,7 +174,7 @@ def _make_umap(n_components, neighbors):
         import umap as umap_lib
     except ImportError as exc:  # 云端精简环境故意不装 umap，只靠缓存
         raise ValueError('当前环境没有 umap-learn，且该示例缺少嵌入缓存。'
-                         '请在本地先运行：python viz.py embed --example "<示例名>"') from exc
+                         '请在本地先运行：python -m hdbscan_viz.viz embed --example "<示例名>"') from exc
 
     options = dict(n_components=n_components, n_neighbors=neighbors, min_dist=MIN_DIST,
                    metric=METRIC, random_state=RANDOM_STATE)
@@ -153,43 +187,59 @@ def _make_umap(n_components, neighbors):
     return umap_lib.UMAP(**options)
 
 
-def ensure_embeddings(example_id, progress=None, force=False):
-    """返回 (umap2d, umap10d). 缺失时离线计算并缓存到 examples/<id>/embeddings.npz。
+def ensure_embeddings(example_id, progress=None, force=False, neighbors=None, dim=None):
+    """返回 (embedding, computed)。缺失时计算并缓存到 data/reduced/<id>/embeddings.npz。
 
+    dim 不传时取 metadata['umap_dim']（其次旧缓存推断，最后二维）。
     这是唯一耗时较长的步骤（500 张约 20 秒，5 万张约几分钟），
     因此只做一次，之后所有参数调整都复用。
+
+    neighbors 默认 30（与网页一致）；缓存里记录的 dim / neighbors 与请求值不同即视为失效。
     """
-    example_dir = _example_dir(example_id)
-    cache = example_dir / 'embeddings.npz'
+    neighbors = N_NEIGHBORS if neighbors is None else int(neighbors)
+    if neighbors < 2:
+        raise ValueError('neighbors 至少为 2')
+    dim = int(dim) if dim else embedding_dim(example_id)
+    if not 1 <= dim <= BASE_DIM:
+        raise ValueError(f'嵌入维度需在 1 到 {BASE_DIM} 之间，收到 {dim}')
+    meta = load_meta(example_id)      # 同时校验示例存在
+    n_points = len(meta.get('images') or [])
+    arrays = reduced_dir(example_id)
+    cache = arrays / 'embeddings.npz'
+
     if cache.is_file() and not force:
         with np.load(cache) as data:
-            if (int(data['version']) == EMB_VERSION and int(data['neighbors']) == N_NEIGHBORS
-                    and {'umap2d', 'umap10d'} <= set(data.files)):
-                size = data['umap2d'].shape[0]
-                if size == len(load_meta(example_id)['images']):
-                    return data['umap2d'], data['umap10d'], False
+            keys = set(data.files)
+            if 'embedding' in keys:
+                if (int(data['version']) == EMB_VERSION and int(data['dim']) == dim
+                        and int(data['neighbors']) == neighbors
+                        and data['embedding'].shape[0] == n_points):
+                    return np.asarray(data['embedding']), False
+            # 旧缓存（v2）里两份都在，按请求的维度直接取，不重算
+            elif int(data['version']) == 2 and {'umap2d', 'umap10d'} <= keys and dim in (2, 10):
+                picked = data['umap2d'] if dim == 2 else data['umap10d']
+                if picked.shape[0] == n_points:
+                    return np.asarray(picked), False
 
     from sklearn.decomposition import PCA
 
-    with np.load(example_dir / 'features.npz') as data:
+    with np.load(arrays / 'features.npz') as data:
         raw = data['features']
     if progress:
-        progress(f'生成嵌入：{raw.shape[0]} 个点，{raw.shape[1]} 维 → PCA {min(BASE_DIM, raw.shape[1])} 维…')
+        progress(f'生成 {dim} 维嵌入：{raw.shape[0]} 个点，{raw.shape[1]} 维 → PCA {min(BASE_DIM, raw.shape[1])} 维…')
     base = PCA(n_components=min(BASE_DIM, raw.shape[1]), svd_solver='full',
                random_state=RANDOM_STATE).fit_transform(raw)
 
     started = time.perf_counter()
     if progress:
-        progress(f'UMAP 二维嵌入（{raw.shape[0]} 个点）…')
-    umap2d = _make_umap(2, N_NEIGHBORS).fit_transform(base)
+        progress(f'UMAP {dim} 维嵌入（{raw.shape[0]} 个点）…')
+    embedding = _make_umap(dim, neighbors).fit_transform(base)
+    arrays.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(cache, embedding=embedding, dim=dim,
+                        version=EMB_VERSION, neighbors=neighbors)
     if progress:
-        progress(f'UMAP 二维完成，{time.perf_counter() - started:.1f} 秒；继续十维嵌入…')
-    umap10d = _make_umap(10, N_NEIGHBORS).fit_transform(base)
-    np.savez_compressed(cache, umap2d=umap2d, umap10d=umap10d,
-                        version=EMB_VERSION, neighbors=N_NEIGHBORS)
-    if progress:
-        progress(f'嵌入已缓存，共 {time.perf_counter() - started:.1f} 秒。')
-    return umap2d, umap10d, True
+        progress(f'嵌入已缓存（{dim} 维），共 {time.perf_counter() - started:.1f} 秒。')
+    return embedding, True
 
 
 def _display_coords(umap2d):
@@ -237,20 +287,23 @@ def _points_under(node, children, n_points):
     return out
 
 
-def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
-            progress=None, approx=None):
-    """跑一次 HDBSCAN 并返回六步所需的全部数据（可直接 JSON 序列化）。"""
-    if space not in SPACES:
-        raise ValueError(f'space 只能是 {SPACES} 之一')
-    example_dir = _example_dir(example_id)
+def analyze(example_id, min_cluster_size=10, min_samples=5, progress=None, approx=None):
+    """跑一次 HDBSCAN。
+
+    二维嵌入给六步全套数据（几何真实）；高维嵌入没法画，只给最终聚类结果。
+    返回的 payload 可直接 JSON 序列化，'mode' 字段告诉前端按哪种方式渲染。
+    """
+    _example_dir(example_id)
     meta = load_meta(example_id)
+    dim = embedding_dim(example_id)
 
     embed_started = time.perf_counter()
-    umap2d, umap10d, computed = ensure_embeddings(example_id, progress)
+    embedding, computed = ensure_embeddings(example_id, progress, dim=dim)
     embed_seconds = time.perf_counter() - embed_started
 
-    x = np.asarray(umap2d if space == '2d' else umap10d, dtype=np.float64)
-    display, display_scale = _display_coords(umap2d)
+    x = np.asarray(embedding, dtype=np.float64)
+    geometry = dim == 2
+    display, display_scale = (_display_coords(x) if geometry else (None, 1.0))
     n = len(x)
     if not 2 <= min_cluster_size <= n:
         raise ValueError(f'min_cluster_size 必须在 2 到 {n} 之间')
@@ -367,8 +420,11 @@ def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
         'example': {'id': example_id, 'name': meta.get('name', example_id),
                     'count': int(meta.get('count', n)), 'backend': meta.get('backend', '?'),
                     'extractor': meta.get('extractor', '')},
-        'space': {'key': space, **SPACE_INFO[space],
-                  'display_is_geometry': space == '2d'},
+        'dim': dim,
+        'mode': 'explore' if geometry else 'result',
+        'space': {'key': f'{dim}d', 'dim': dim,
+                  'label': f'UMAP-{dim}D（{"教学模式" if geometry else "结果模式"}）',
+                  'display_is_geometry': geometry},
         'params': {'min_cluster_size': int(min_cluster_size), 'min_samples': int(min_samples),
                    'approx_mst': bool(approx), 'n_neighbors': N_NEIGHBORS,
                    'cluster_selection': 'eom'},
@@ -382,19 +438,9 @@ def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
                    'stability_replication_mismatch': stability_mismatch,
                    'stability_rel_error': stability_rel_error,
                    'step1_note': step1_note},
-        'points': np.round(display, 5).tolist(),
-        'core': np.round(core, 6).tolist(),
-        'core_display': np.round(core / display_scale, 6).tolist(),
-        'edges': [[int(s), int(t), round(float(w), 6)] for s, t, w in zip(source, target, weight)],
-        'edge_range': [float(weight.min()), float(weight.max())] if len(weight) else [0.0, 0.0],
-        'linkage': np.round(model.single_linkage_tree_.to_numpy(), 6).tolist(),
-        'condensed': {'parent': condensed['parent'].astype(int).tolist(),
-                      'child': condensed['child'].astype(int).tolist(),
-                      'lambda': np.round(condensed['lambda_val'], 6).tolist(),
-                      'size': condensed['child_size'].astype(int).tolist()},
         'point_count': n,
-        'max_lambda': float(condensed['lambda_val'].max()) if len(condensed) else 0.0,
-        'clusters': cluster_nodes,
+        # 高维时只把「选中的簇」给前端：它要的是结果，不是候选簇的判定过程
+        'clusters': cluster_nodes if geometry else [c for c in cluster_nodes if c['selected']],
         'labels': labels.astype(int).tolist(),
         'probabilities': np.round(np.asarray(model.probabilities_), 5).tolist(),
         'outlier_scores': np.round(np.asarray(model.outlier_scores_), 5).tolist(),
@@ -406,6 +452,21 @@ def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
                     'noise_pct': round(float((labels == -1).mean() * 100), 2),
                     'sizes': sizes},
     }
+    if geometry:
+        # 只有二维才给几何量：坐标、核心距离圆、MST 边、两棵树
+        payload.update({
+            'points': np.round(display, 5).tolist(),
+            'core': np.round(core, 6).tolist(),
+            'core_display': np.round(core / display_scale, 6).tolist(),
+            'edges': [[int(s), int(t), round(float(w), 6)] for s, t, w in zip(source, target, weight)],
+            'edge_range': [float(weight.min()), float(weight.max())] if len(weight) else [0.0, 0.0],
+            'linkage': np.round(model.single_linkage_tree_.to_numpy(), 6).tolist(),
+            'condensed': {'parent': condensed['parent'].astype(int).tolist(),
+                          'child': condensed['child'].astype(int).tolist(),
+                          'lambda': np.round(condensed['lambda_val'], 6).tolist(),
+                          'size': condensed['child_size'].astype(int).tolist()},
+            'max_lambda': float(condensed['lambda_val'].max()) if len(condensed) else 0.0,
+        })
     if progress:
         progress(f'完成：{payload["summary"]["clusters"]} 个簇，'
                  f'{payload["summary"]["noise_pct"]}% 噪声，HDBSCAN 耗时 {fit_seconds:.2f} 秒。')
@@ -414,11 +475,11 @@ def analyze(example_id, min_cluster_size=10, min_samples=5, space='10d',
 
 # ---------------------------------------------------------------- 自检 CLI
 
-def dump(example_id, min_cluster_size, min_samples, space):
+def dump(example_id, min_cluster_size, min_samples):
     """打印数值摘要，用于人工核对与库自带图对齐。"""
-    payload = analyze(example_id, min_cluster_size, min_samples, space, progress=print)
+    payload = analyze(example_id, min_cluster_size, min_samples, progress=print)
     checks = payload['checks']
-    print('\n=== 自检 ===')
+    print(f"\n=== 自检（{payload['dim']} 维嵌入，{payload['mode']} 模式）===")
     print(f"互达距离 vs 库内 MST 权重，最大偏差：{checks['mreach_vs_mst_max_error']:.2e}")
     print(f"labels 与库输出一致：{checks['labels_match_library']}")
     print(f"membership 与库输出一致：{checks['probabilities_match_library']}")
@@ -452,22 +513,24 @@ def main():
     sub.add_parser('list', help='列出可用于网页的示例')
     embed = sub.add_parser('embed', help='预生成 UMAP 嵌入缓存')
     embed.add_argument('--example', required=True)
+    embed.add_argument('--dim', type=int, help='改成本维度并重算（会写进 metadata）')
     embed.add_argument('--force', action='store_true')
-    show = sub.add_parser('dump', help='跑一次并打印六步数值摘要')
+    show = sub.add_parser('dump', help='跑一次并打印数值摘要')
     show.add_argument('--example', required=True)
     show.add_argument('--mcs', type=int, default=26)
     show.add_argument('--ms', type=int, default=2)
-    show.add_argument('--space', choices=SPACES, default='10d')
     args = parser.parse_args()
 
     if args.command == 'list':
         for item in list_examples():
             flag = '已缓存' if item['has_embeddings'] else '需首次生成嵌入'
-            print(f"{item['id']}  {item['name']}  {item['count']} 张  {flag}")
+            print(f"{item['id']}  {item['name']}  {item['count']} 张  {item['dim']} 维  {flag}")
     elif args.command == 'embed':
+        if args.dim:
+            set_umap_dim(args.example, args.dim)
         ensure_embeddings(args.example, print, force=args.force)
     else:
-        dump(args.example, args.mcs, args.ms, args.space)
+        dump(args.example, args.mcs, args.ms)
 
 
 if __name__ == '__main__':

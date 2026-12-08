@@ -20,10 +20,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-import viz
+from hdbscan_viz import viz
+from hdbscan_viz.paths import REDUCED
 
 ROOT = Path(__file__).resolve().parent
-STATIC = ROOT / 'static'
+WEB = ROOT / 'web'
 # 一次只跑一个 HDBSCAN：多线程同时 fit 只会互相抢 CPU，还把内存翻倍
 RUN_LOCK = threading.Lock()
 
@@ -56,17 +57,18 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
         try:
             if path in ('/', '/index.html'):
-                return self._serve_file(STATIC / 'index.html')
-            if path.startswith('/static/'):
-                target = (STATIC / path[len('/static/'):]).resolve()
-                if STATIC.resolve() not in target.parents:
+                return self._serve_file(WEB / 'index.html')
+            if path.startswith('/web/'):
+                target = (WEB / path[len('/web/'):]).resolve()
+                if WEB.resolve() not in target.parents:
                     return self._error(403, '路径不允许')
                 return self._serve_file(target)
             if path == '/api/examples':
-                return self._json({'examples': viz.list_examples(),
-                                   'spaces': [{'key': k, **v} for k, v in viz.SPACE_INFO.items()]})
+                return self._json({'examples': viz.list_examples()})
             if path.startswith('/api/thumb/'):
                 return self._serve_thumb(path)
+            if path.startswith('/npz/'):
+                return self._serve_npz(path)
             return self._error(404, f'未知路径 {path}')
         except BrokenPipeError:
             pass
@@ -91,6 +93,25 @@ class Handler(BaseHTTPRequestHandler):
         if not thumb.is_file():
             return self._error(404, '缩略图不存在')
         self._send(200, thumb.read_bytes(), 'image/jpeg', cache='max-age=3600')
+
+    def _serve_npz(self, path: str):
+        """直接把 data/reduced/<id>/*.npz 交给浏览器（只读，仅限 .npz）。
+
+        网页本身用 /api/run 的 JSON，这条路由是给"想看原始数组"的场景：
+        浏览器地址栏 /npz/<示例ID>/features.npz 即可下载。
+        """
+        parts = path.split('/', 3)
+        if len(parts) != 4:
+            return self._error(404, 'npz 路径应为 /npz/<示例ID>/<文件名>.npz')
+        _, _, example_id, name = parts
+        if not name.endswith('.npz'):
+            return self._error(403, '这里只提供 .npz 文件')
+        target = (REDUCED / example_id / name).resolve()
+        if REDUCED.resolve() not in target.parents:
+            return self._error(403, '路径不允许')
+        if not target.is_file():
+            return self._error(404, f'npz 不存在：{name}')
+        self._send(200, target.read_bytes(), 'application/octet-stream', cache='max-age=3600')
 
     # ------------------------------------------------------------ POST
     def do_POST(self):
@@ -120,9 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, '缺少 example_id')
         min_cluster_size = int(body.get('min_cluster_size', 10))
         min_samples = int(body.get('min_samples', 5))
-        space = body.get('space', '10d')
         with RUN_LOCK:
-            payload = viz.analyze(example_id, min_cluster_size, min_samples, space)
+            payload = viz.analyze(example_id, min_cluster_size, min_samples)
         self._json(payload)
 
     def _handle_embed(self, body):
@@ -130,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         if not example_id:
             return self._error(400, '缺少 example_id')
         with RUN_LOCK:
-            _, _, computed = viz.ensure_embeddings(example_id, force=bool(body.get('force')))
+            _, computed = viz.ensure_embeddings(example_id, force=bool(body.get('force')))
         self._json({'example_id': example_id, 'computed': computed})
 
 
@@ -142,6 +162,17 @@ def main():
     parser.add_argument('--host', default='0.0.0.0' if in_cloud else '127.0.0.1')
     parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args()
+
+    # 仓库不带数据：克隆下来直接启动时，先补一份合成示例，保证下拉框里有一项可看。
+    # 只在「一个示例都没有」时生成，不影响本地已有的真实示例。
+    try:
+        from hdbscan_viz.demo import ensure_demo
+        made = ensure_demo()
+        if made:
+            print(f'未发现任何示例，已生成合成示例 {made}（50 点，无需下载数据集）')
+    except Exception as exc:
+        print(f'合成示例生成失败：{type(exc).__name__}: {exc}')
+        print('可以手动跑 python scripts/make_demo.py 重试。')
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f'http://{args.host}:{args.port}'

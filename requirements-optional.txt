@@ -1,0 +1,16 @@
+# 可选依赖：只在下面这些场景才需要，不装也能跑
+#
+#   umap-learn     重算嵌入（data/reduced/<id>/embeddings.npz 不存在时才会用到）。
+#                  内置的合成示例自带二维嵌入缓存，所以不需要它。
+#   torch+torchvision  用 CNN 提特征（scripts/extract_features.py --features cnn）。
+#                  不装会自动退回手写的颜色纹理特征。
+#                  CPU 版即可，国内建议走镜像：
+#                  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   transformers   用 DINOv2 提特征（--features dino）。权重放 models/dinov2-small/，
+#                  缺失时程序会从 HF 镜像自动下载（约 90 MB）。
+#
+# 安装：pip install -r requirements-optional.txt
+umap-learn>=0.5
+torch>=2.0
+torchvision>=0.15
+transformers>=4.40
